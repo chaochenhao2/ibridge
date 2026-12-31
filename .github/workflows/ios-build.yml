@@ -132,6 +132,10 @@ jobs:
             echo "Unexpected code signature found"
             exit 1
           fi
+          plutil -extract UILaunchScreen json -o - "$APP/Info.plist" >/dev/null \
+            || { echo "missing UILaunchScreen in Info.plist (would run in compatibility mode)"; exit 1; }
+          plutil -extract 'UISupportedInterfaceOrientations~iphone' json -o - "$APP/Info.plist" >/dev/null \
+            || { echo "missing UISupportedInterfaceOrientations~iphone in Info.plist"; exit 1; }
           lipo -info "$APP/iBridge"
 
       - name: Upload device build log
