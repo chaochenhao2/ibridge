@@ -1,0 +1,14 @@
+# Xcode / build outputs
+DerivedData/
+build/
+build.log
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# macOS
+.DS_Store
+
+# Local-only directories
+.uploads/
