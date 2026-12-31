@@ -37,3 +37,11 @@ services are reachable from an app.
 - `LoopbackProbe.swift` — local TCP self-connection test
 - `Capability.swift` — honest capability inventory
 - `LoggerStore.swift` — in-app log store
+- `Info.plist` — hand-written app manifest (launch screen, scene manifest, orientations)
+
+## Screen compatibility
+`Info.plist` must keep a top-level `UILaunchScreen` dictionary (not nested) and
+a `UIApplicationSceneManifest`. If either is missing or malformed, iOS runs the
+app in legacy compatibility mode: enlarged UI and black bars at the top/bottom.
+Do not rely on `INFOPLIST_KEY_*_Generation` build settings for these keys.
+CI verifies the built `Info.plist` structure.

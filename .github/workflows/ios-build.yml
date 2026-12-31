@@ -132,10 +132,24 @@ jobs:
             echo "Unexpected code signature found"
             exit 1
           fi
-          plutil -extract UILaunchScreen json -o - "$APP/Info.plist" >/dev/null \
-            || { echo "missing UILaunchScreen in Info.plist (would run in compatibility mode)"; exit 1; }
-          plutil -extract 'UISupportedInterfaceOrientations~iphone' json -o - "$APP/Info.plist" >/dev/null \
-            || { echo "missing UISupportedInterfaceOrientations~iphone in Info.plist"; exit 1; }
+          python3 - "$APP/Info.plist" <<'PY'
+          import plistlib, sys
+
+          with open(sys.argv[1], "rb") as f:
+              plist = plistlib.load(f)
+
+          launch = plist.get("UILaunchScreen")
+          if not isinstance(launch, dict):
+              sys.exit("missing UILaunchScreen dict in Info.plist (would run in compatibility mode)")
+          if "UILaunchScreen" in launch:
+              sys.exit("malformed nested UILaunchScreen in Info.plist (would run in compatibility mode)")
+          if "UIApplicationSceneManifest" not in plist:
+              sys.exit("missing UIApplicationSceneManifest in Info.plist")
+          if not plist.get("CFBundleShortVersionString"):
+              sys.exit("missing CFBundleShortVersionString in Info.plist")
+          if not plist.get("UISupportedInterfaceOrientations~iphone"):
+              sys.exit("missing UISupportedInterfaceOrientations~iphone in Info.plist")
+          PY
           lipo -info "$APP/iBridge"
 
       - name: Upload device build log
