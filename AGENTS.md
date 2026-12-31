@@ -12,6 +12,7 @@ See `README.md` for scope and limitations.
 - `iBridge/Capability.swift` — capability inventory model
 - `iBridge/LoggerStore.swift` — in-app log store
 - `iBridge/Info.plist` — explicit app manifest; registered in `project.pbxproj` but NOT in Resources build phase
+- `iBridge/LaunchScreen.storyboard` — launch screen resource (in Resources build phase), referenced by `UILaunchStoryboardName`
 - `iBridge.xcodeproj/project.pbxproj` — manual pbxproj (objectVersion 56)
 - `.github/workflows/ios-build.yml` — simulator + unsigned device builds, Info.plist validation
 
@@ -20,7 +21,10 @@ See `README.md` for scope and limitations.
   produced a malformed nested `UILaunchScreen` in this project, causing legacy
   compatibility mode (large font, black bars top/bottom). `GENERATE_INFOPLIST_FILE = NO`,
   `INFOPLIST_FILE = iBridge/Info.plist`.
-- `UILaunchScreen` must be a top-level empty dict; `UIApplicationSceneManifest` must exist.
+- Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
+  in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
+  `UIApplicationSceneManifest` must exist.
+- ContentView shows Screen/Native resolution rows and version `0.2` to verify the installed build.
 - CI builds unsigned device app (`-configuration Release -sdk iphoneos`), verifies plist with python3/plistlib, uploads zip artifact.
 - Workflow uses macOS runner; cannot test on device locally. Push to `main` triggers CI.
 - Git remote uses gh-proxy: `https://gh-proxy.org/https://github.com/chaochenhao2/ibridge.git`.

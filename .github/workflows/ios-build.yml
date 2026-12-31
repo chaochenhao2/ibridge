@@ -133,16 +133,22 @@ jobs:
             exit 1
           fi
           python3 - "$APP/Info.plist" <<'PY'
-          import plistlib, sys
+          import os, plistlib, sys
 
           with open(sys.argv[1], "rb") as f:
               plist = plistlib.load(f)
 
           launch = plist.get("UILaunchScreen")
-          if not isinstance(launch, dict):
-              sys.exit("missing UILaunchScreen dict in Info.plist (would run in compatibility mode)")
-          if "UILaunchScreen" in launch:
-              sys.exit("malformed nested UILaunchScreen in Info.plist (would run in compatibility mode)")
+          if launch is not None:
+              if not isinstance(launch, dict):
+                  sys.exit("UILaunchScreen must be a dict")
+              if "UILaunchScreen" in launch:
+                  sys.exit("malformed nested UILaunchScreen in Info.plist (would run in compatibility mode)")
+          storyboard = plist.get("UILaunchStoryboardName")
+          if not storyboard:
+              sys.exit("missing UILaunchStoryboardName in Info.plist (would run in compatibility mode)")
+          if not os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), storyboard + ".storyboardc")):
+              sys.exit("missing compiled LaunchScreen.storyboardc in app bundle")
           if "UIApplicationSceneManifest" not in plist:
               sys.exit("missing UIApplicationSceneManifest in Info.plist")
           if not plist.get("CFBundleShortVersionString"):

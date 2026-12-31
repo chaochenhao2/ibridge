@@ -40,8 +40,9 @@ services are reachable from an app.
 - `Info.plist` — hand-written app manifest (launch screen, scene manifest, orientations)
 
 ## Screen compatibility
-`Info.plist` must keep a top-level `UILaunchScreen` dictionary (not nested) and
-a `UIApplicationSceneManifest`. If either is missing or malformed, iOS runs the
-app in legacy compatibility mode: enlarged UI and black bars at the top/bottom.
+`Info.plist` uses a traditional `UILaunchStoryboardName` (`LaunchScreen`) with
+`LaunchScreen.storyboard` in Resources, plus `UIApplicationSceneManifest`.
+If the launch screen is missing or malformed, iOS runs the app in legacy
+compatibility mode: enlarged UI and black bars at the top/bottom.
 Do not rely on `INFOPLIST_KEY_*_Generation` build settings for these keys.
-CI verifies the built `Info.plist` structure.
+CI verifies the built `Info.plist` and compiled storyboard.

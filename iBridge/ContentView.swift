@@ -13,6 +13,8 @@ struct ContentView: View {
                     infoRow("Model", device.model)
                     infoRow("OS", "\(device.systemName) \(device.systemVersion)")
                     infoRow("Vendor ID", device.identifierForVendor)
+                    infoRow("Screen", "\(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height)) @\(String(format: "%.2f", UIScreen.main.scale))x")
+                    infoRow("Native", "\(Int(UIScreen.main.nativeBounds.width))x\(Int(UIScreen.main.nativeBounds.height))")
                 }
 
                 Section("SELF-CONNECTION") {
@@ -82,7 +84,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.1").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.2").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
