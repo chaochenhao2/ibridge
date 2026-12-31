@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  simulator:
     name: Build iBridge (iOS Simulator)
     runs-on: macos-latest
     steps:
@@ -34,14 +34,35 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build | tee build.log
+            build | tee build-simulator.log
 
-      - name: Upload build log
+      - name: Inspect simulator app
+        if: success()
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/iBridge.app
+          {
+            echo "## Simulator build"
+            echo "### App bundle structure"
+            echo '```'
+            find "$APP" -maxdepth 3 | sort
+            echo '```'
+            echo "### Executable"
+            echo '```'
+            file "$APP/iBridge"
+            lipo -info "$APP/iBridge"
+            echo '```'
+            echo "### Info.plist"
+            echo '```'
+            plutil -p "$APP/Info.plist"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload simulator build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: build-log-simulator
+          path: build-simulator.log
 
       - name: Upload simulator app
         if: success()
@@ -49,3 +70,87 @@ jobs:
         with:
           name: iBridge-simulator-app
           path: build/Build/Products/Debug-iphonesimulator/iBridge.app
+
+  device:
+    name: Build iBridge (iOS Device)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build for iOS Device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project iBridge.xcodeproj \
+            -scheme iBridge \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build | tee build-device.log
+
+      - name: Inspect device app
+        if: success()
+        run: |
+          APP=build/Build/Products/Release-iphoneos/iBridge.app
+          {
+            echo "## Device build (unsigned)"
+            echo "### App bundle structure"
+            echo '```'
+            find "$APP" -maxdepth 3 | sort
+            echo '```'
+            echo "### Executable"
+            echo '```'
+            file "$APP/iBridge"
+            lipo -info "$APP/iBridge"
+            lipo -archs "$APP/iBridge"
+            echo '```'
+            echo "### Code signature"
+            echo '```'
+            codesign -dv "$APP" 2>&1 || true
+            echo '```'
+            echo "### Info.plist"
+            echo '```'
+            plutil -p "$APP/Info.plist"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify unsigned device app
+        if: success()
+        run: |
+          APP=build/Build/Products/Release-iphoneos/iBridge.app
+          test -d "$APP" || { echo "missing $APP"; exit 1; }
+          test -x "$APP/iBridge" || { echo "missing executable"; exit 1; }
+          if codesign -dv "$APP" >/dev/null 2>&1; then
+            echo "Unexpected code signature found"
+            exit 1
+          fi
+          lipo -info "$APP/iBridge"
+
+      - name: Upload device build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-device
+          path: build-device.log
+
+      - name: Package unsigned device app
+        if: success()
+        run: |
+          ditto -c -k --keepParent \
+            build/Build/Products/Release-iphoneos/iBridge.app \
+            iBridge-unsigned-device.zip
+
+      - name: Upload unsigned device app
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iBridge-device-unsigned-app
+          path: iBridge-unsigned-device.zip
