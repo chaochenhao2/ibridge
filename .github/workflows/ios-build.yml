@@ -73,6 +73,7 @@ jobs:
 
   device:
     name: Build iBridge (iOS Device)
+    needs: simulator
     runs-on: macos-latest
     steps:
       - name: Checkout

@@ -26,5 +26,6 @@ See `README.md` for scope and limitations.
   `UIApplicationSceneManifest` must exist.
 - ContentView shows Screen/Native resolution rows and version `0.2` to verify the installed build.
 - CI builds unsigned device app (`-configuration Release -sdk iphoneos`), verifies plist with python3/plistlib, uploads zip artifact.
+- `device` job has `needs: simulator` because only one macOS runner is available; running both in parallel makes the device job queue and get cancelled after 15 minutes.
 - Workflow uses macOS runner; cannot test on device locally. Push to `main` triggers CI.
 - Git remote uses gh-proxy: `https://gh-proxy.org/https://github.com/chaochenhao2/ibridge.git`.
