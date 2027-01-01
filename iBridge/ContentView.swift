@@ -1,6 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum IPAImportMode {
+    case signed
+    case appleSign
+}
+
 struct ContentView: View {
     @StateObject private var logs = LoggerStore()
     @StateObject private var probe = LoopbackProbe()
@@ -9,6 +14,7 @@ struct ContentView: View {
     @ObservedObject private var deviceControl = DeviceControl.shared
     @State private var powerAction: String?
     @State private var showIPAImporter = false
+    @State private var importerMode: IPAImportMode = .signed
     private let device = DeviceInfo.current
 
     var body: some View {
@@ -202,7 +208,10 @@ struct ContentView: View {
                         Button("读取应用列表") { deviceControl.listApps() }
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
                         Button("读取系统日志") { deviceControl.readSyslog() }
-                        Button("安装已签名 IPA") { showIPAImporter = true }
+                        Button("安装已签名 IPA") {
+                            importerMode = .signed
+                            showIPAImporter = true
+                        }
                         Button("重启设备", role: .destructive) { powerAction = "restart" }
                         Button("关机", role: .destructive) { powerAction = "shutdown" }
                         if !deviceControl.infoText.isEmpty {
@@ -279,6 +288,38 @@ struct ContentView: View {
                             }
                         }
                     }
+                    DisclosureGroup("Apple ID 签名（安装任意 IPA）") {
+                        if deviceControl.appleSignedIn {
+                            Text("已登录：\(deviceControl.appleSummary)")
+                                .font(.caption)
+                            Button("选择 IPA 并签名安装") {
+                                importerMode = .appleSign
+                                showIPAImporter = true
+                            }
+                            .disabled(!deviceControl.deviceConnected || deviceControl.busy)
+                            if !deviceControl.deviceConnected {
+                                Text("需要先连接设备并刷新设备信息以获取 UDID。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("退出 Apple ID", role: .destructive) {
+                                deviceControl.signOutAppleID()
+                            }
+                        } else {
+                            TextField("Apple ID", text: $deviceControl.appleID)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("Apple ID 密码", text: $deviceControl.applePassword)
+                            Button("登录 Apple ID") {
+                                deviceControl.signInAppleID()
+                            }
+                            .disabled(deviceControl.busy)
+                            Text("登录后可用 Apple ID 签名并安装未签名 IPA；需要连接设备以注册 UDID。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if !deviceControl.lastMessage.isEmpty {
                         Text(deviceControl.lastMessage)
                             .font(.caption)
@@ -327,7 +368,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.7").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.8").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -358,10 +399,25 @@ struct ContentView: View {
             allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]
         ) { result in
             if case .success(let url) = result {
-                deviceControl.installIPA(from: url)
+                if importerMode == .appleSign {
+                    deviceControl.signAndInstallIPA(from: url)
+                } else {
+                    deviceControl.installIPA(from: url)
+                }
             } else if case .failure(let error) = result {
                 logs.add("选择 IPA 失败：\(error.localizedDescription)")
             }
+        }
+        .alert("Apple ID 双重认证", isPresented: $deviceControl.showTwoFactor) {
+            TextField("6 位验证码", text: $deviceControl.twoFactorCode)
+                .keyboardType(.numberPad)
+            Button("提交") { deviceControl.submitTwoFactor() }
+            if deviceControl.twoFactorCanRequestSMS {
+                Button("发送短信验证码") { deviceControl.requestSMSCode() }
+            }
+            Button("取消", role: .cancel) { deviceControl.cancelTwoFactor() }
+        } message: {
+            Text(deviceControl.twoFactorMessage)
         }
         .onOpenURL { url in
             if url.scheme?.lowercased() == "ibridge" {

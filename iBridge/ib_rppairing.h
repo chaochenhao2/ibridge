@@ -46,6 +46,20 @@ int32_t ib_device_write_file(const char *path, const uint8_t *data, size_t data_
 int32_t ib_device_syslog(int32_t max_lines, int32_t timeout_ms, char **out_json, char **error);
 int32_t ib_device_install_ipa(const char *ipa_path, char **error);
 void ib_device_free_string(char *string);
+
+/* Apple ID login + signing (isideload) */
+typedef int32_t (*IbTwoFactorCallback)(void *context, const char *request_json,
+                                      char *out_buf, size_t out_len);
+int32_t ib_apple_signin(const char *apple_id, const char *password,
+                        const char *storage_dir, IbTwoFactorCallback two_factor,
+                        void *context, char **out_summary, char **error);
+void ib_apple_signout(void);
+int32_t ib_apple_signed_in(void);
+int32_t ib_apple_sign_ipa(const char *ipa_path, const char *udid,
+                          char **out_app_path, char **error);
+int32_t ib_apple_sign_and_install_ipa(const char *ipa_path, const char *udid,
+                                      char **error);
+void ib_apple_free_string(char *string);
 void ib_device_free_bytes(uint8_t *bytes, size_t len);
 
 #endif /* IB_RPPAIRING_H */

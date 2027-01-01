@@ -1,4 +1,4 @@
-# iBridge 0.7 — iPhone Self-Connection Probe
+# iBridge 0.8 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -18,6 +18,8 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
   TLS-PSK → RSD tunnel and can read device info, list user apps, launch/uninstall
   apps, take screenshots, read syslog, browse/read AFC files, install signed IPAs,
   and restart/shutdown the device
+- **Apple ID signing**: logs in with Apple ID + 2FA (isideload, MIT), signs an
+  unsigned IPA on-device, then installs it over the same RSD tunnel
 - Capability report with explicit limitations
 - In-app event log
 

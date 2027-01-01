@@ -38,7 +38,7 @@ struct DeviceSession {
 static SESSION: Mutex<Option<DeviceSession>> = Mutex::new(None);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -754,6 +754,40 @@ async fn upload_app_bundle(
     Ok(())
 }
 
+pub(crate) async fn install_local_app(local_app: &std::path::Path) -> Result<(), String> {
+    let app_name = local_app
+        .file_name()
+        .map(|v| v.to_string_lossy().to_string())
+        .unwrap_or_else(|| "App.app".to_string());
+    let remote_root = format!("/PublicStaging/{app_name}");
+    let local = local_app.to_path_buf();
+    with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        upload_app_bundle(&mut afc, &remote_root, &local).await?;
+
+        let mut client = session
+            .handshake
+            .connect::<InstallationProxyClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 installation_proxy 失败：{e}"))?;
+        let mut options = plist::Dictionary::new();
+        options.insert(
+            "PackageType".to_string(),
+            plist::Value::String("Developer".to_string()),
+        );
+        client
+            .install(remote_root.clone(), Some(plist::Value::Dictionary(options)))
+            .await
+            .map_err(|e| format!("安装失败：{e}"))?;
+        Ok((session, ()))
+    })
+    .await
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ib_device_install_ipa(
     ipa_path: *const c_char,
@@ -771,36 +805,7 @@ pub unsafe extern "C" fn ib_device_install_ipa(
             return 1;
         }
     };
-    let app_name = app_dir
-        .file_name()
-        .map(|v| v.to_string_lossy().to_string())
-        .unwrap_or_else(|| "App.app".to_string());
-    let remote_root = format!("/PublicStaging/{app_name}");
-
-    let result = runtime().block_on(with_session(|mut session| async move {
-        let mut afc = session
-            .handshake
-            .connect::<AfcClient>(&mut session.adapter)
-            .await
-            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
-        upload_app_bundle(&mut afc, &remote_root, &app_dir).await?;
-
-        let mut client = session
-            .handshake
-            .connect::<InstallationProxyClient>(&mut session.adapter)
-            .await
-            .map_err(|e| format!("连接 installation_proxy 失败：{e}"))?;
-        let mut options = plist::Dictionary::new();
-        options.insert(
-            "PackageType".to_string(),
-            plist::Value::String("Developer".to_string()),
-        );
-        client
-            .install(remote_root.clone(), Some(plist::Value::Dictionary(options)))
-            .await
-            .map_err(|e| format!("安装失败（IPA 需要已签名）：{e}"))?;
-        Ok((session, ()))
-    }));
+    let result = runtime().block_on(install_local_app(&app_dir));
     let _ = std::fs::remove_dir_all(&temp);
     match result {
         Ok(()) => 0,

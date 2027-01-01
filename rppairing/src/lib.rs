@@ -6,6 +6,7 @@
 //! resulting RPPairing plist bytes. Protocol implementation: idevice (MIT).
 
 mod device;
+mod sign;
 mod wireguard;
 
 use std::ffi::{c_char, c_void, CStr, CString};

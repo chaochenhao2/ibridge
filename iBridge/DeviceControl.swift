@@ -2,6 +2,62 @@ import Foundation
 import SwiftUI
 import UIKit
 
+private final class TwoFactorBridge {
+    static let shared = TwoFactorBridge()
+    private let lock = NSLock()
+    private var semaphore: DispatchSemaphore?
+    private var answer: String?
+    private var outBuf: UnsafeMutablePointer<CChar>?
+    private var outLen = 0
+
+    func handle(request: String, outBuf: UnsafeMutablePointer<CChar>?, outLen: Int) -> Int32 {
+        let sem = DispatchSemaphore(value: 0)
+        lock.lock()
+        semaphore = sem
+        answer = nil
+        self.outBuf = outBuf
+        self.outLen = outLen
+        lock.unlock()
+
+        Task { @MainActor in
+            DeviceControl.shared.presentTwoFactor(requestJSON: request)
+        }
+
+        if sem.wait(timeout: .now() + 300) == .timedOut {
+            return 0
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let answer, let outBuf else { return 0 }
+        let bytes = Array(answer.utf8) + [0]
+        guard bytes.count <= outLen else { return 0 }
+        bytes.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                memcpy(outBuf, base, bytes.count)
+            }
+        }
+        return 1
+    }
+
+    func submit(_ json: String?) {
+        lock.lock()
+        answer = json
+        let sem = semaphore
+        lock.unlock()
+        sem?.signal()
+    }
+}
+
+private func ibTwoFactorCallback(
+    _ context: UnsafeMutableRawPointer?,
+    _ request: UnsafePointer<CChar>?,
+    _ outBuf: UnsafeMutablePointer<CChar>?,
+    _ outLen: Int
+) -> Int32 {
+    let text = request.map { String(cString: $0) } ?? "{}"
+    return TwoFactorBridge.shared.handle(request: text, outBuf: outBuf, outLen: outLen)
+}
+
 /// Computer-mode control: loopback VPN + RPPairing tunnel + RSD services.
 @MainActor
 final class DeviceControl: ObservableObject {
@@ -18,6 +74,16 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var syslogText = ""
     @Published private(set) var screenshot: UIImage?
     @Published private(set) var lastMessage = ""
+    @Published private(set) var deviceUDID = ""
+    @Published var appleID = ""
+    @Published var applePassword = ""
+    @Published private(set) var appleSignedIn = false
+    @Published private(set) var appleSummary = ""
+    @Published var showTwoFactor = false
+    @Published var twoFactorCode = ""
+    @Published private(set) var twoFactorMessage = "请输入 Apple 发送的 6 位验证码"
+    @Published private(set) var twoFactorCanRequestSMS = false
+    private var twoFactorNumberID: UInt32 = 0
     @Published var configURL: URL?
     @Published private(set) var localDevVPNOpening = false
     var onLog: ((String) -> Void)?
@@ -227,6 +293,7 @@ final class DeviceControl: ObservableObject {
         let build = dict["BuildVersion"] as? String ?? "-"
         let serial = dict["SerialNumber"] as? String ?? "-"
         let udid = dict["UniqueDeviceID"] as? String ?? "-"
+        deviceUDID = udid == "-" ? "" : udid
         let arch = dict["CPUArchitecture"] as? String ?? "-"
         infoText = """
         名称：\(name)
@@ -483,6 +550,152 @@ final class DeviceControl: ObservableObject {
         } else {
             lastMessage = error ?? "\(label)失败"
             log(lastMessage)
+        }
+    }
+
+    private var signingStorageDir: String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("iBridge/signing", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    nonisolated private static func takeAppleText(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let pointer else { return nil }
+        defer { ib_apple_free_string(pointer) }
+        return String(cString: pointer)
+    }
+
+    func signInAppleID() {
+        guard !busy else { return }
+        let id = appleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = applePassword
+        guard !id.isEmpty, !password.isEmpty else {
+            lastMessage = "请填写 Apple ID 和密码"
+            return
+        }
+        busy = true
+        lastMessage = "正在登录 Apple ID…"
+        log("正在登录 Apple ID")
+        let storage = signingStorageDir
+        DispatchQueue.global(qos: .userInitiated).async {
+            var summary: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = id.withCString { idPtr in
+                password.withCString { pwPtr in
+                    storage.withCString { dirPtr in
+                        ib_apple_signin(idPtr, pwPtr, dirPtr, ibTwoFactorCallback, nil, &summary, &failure)
+                    }
+                }
+            }
+            let summaryText = Self.takeAppleText(summary)
+            let errorText = Self.takeAppleText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishAppleSignIn(status: status, summary: summaryText, error: errorText)
+            }
+        }
+    }
+
+    private func finishAppleSignIn(status: Int32, summary: String?, error: String?) {
+        busy = false
+        if status == 0 {
+            appleSignedIn = true
+            appleSummary = summary ?? "已登录"
+            applePassword = ""
+            lastMessage = "Apple ID 登录成功：\(appleSummary)"
+            log(lastMessage)
+        } else {
+            appleSignedIn = false
+            appleSummary = ""
+            lastMessage = error ?? "Apple ID 登录失败"
+            log(lastMessage)
+        }
+    }
+
+    func signOutAppleID() {
+        ib_apple_signout()
+        appleSignedIn = false
+        appleSummary = ""
+        lastMessage = "已退出 Apple ID"
+        log(lastMessage)
+    }
+
+    func presentTwoFactor(requestJSON: String) {
+        let data = requestJSON.data(using: .utf8)
+        let dict = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let method = dict?["method"] as? String ?? "device"
+        let numbers = dict?["numbers"] as? [[String: Any]] ?? []
+        twoFactorNumberID = (numbers.first?["id"] as? NSNumber)?.uint32Value ?? 0
+        twoFactorCanRequestSMS = (method == "sms" || method == "choose") && twoFactorNumberID != 0
+        twoFactorMessage = method == "sms" || method == "choose"
+            ? "请输入验证码，或点「发送短信验证码」"
+            : "请输入 Apple 发送到设备的 6 位验证码"
+        twoFactorCode = ""
+        showTwoFactor = true
+    }
+
+    func submitTwoFactor() {
+        let code = twoFactorCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else { return }
+        showTwoFactor = false
+        twoFactorCode = ""
+        TwoFactorBridge.shared.submit("{\"action\":\"code\",\"code\":\"\(code)\"}")
+        lastMessage = "已提交双重认证验证码"
+    }
+
+    func requestSMSCode() {
+        guard twoFactorNumberID != 0 else { return }
+        showTwoFactor = false
+        TwoFactorBridge.shared.submit("{\"action\":\"sms\",\"id\":\(twoFactorNumberID)}")
+        lastMessage = "已请求发送短信验证码"
+    }
+
+    func cancelTwoFactor() {
+        showTwoFactor = false
+        TwoFactorBridge.shared.submit(nil)
+        lastMessage = "已取消双重认证"
+    }
+
+    func signAndInstallIPA(from url: URL) {
+        guard deviceConnected, !busy else { return }
+        guard appleSignedIn else {
+            lastMessage = "请先登录 Apple ID"
+            return
+        }
+        guard !deviceUDID.isEmpty else {
+            lastMessage = "请先刷新设备信息以获取 UDID"
+            return
+        }
+        busy = true
+        lastMessage = "正在签名并安装 IPA…"
+        log("开始签名并安装：\(url.lastPathComponent)")
+        let udid = deviceUDID
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ibridge-sign-\(UUID().uuidString).ipa")
+            var failure: UnsafeMutablePointer<CChar>?
+            var status: Int32 = 1
+            var errorText: String?
+            do {
+                try FileManager.default.copyItem(at: url, to: temp)
+                status = temp.path.withCString { ipaPtr in
+                    udid.withCString { udidPtr in
+                        ib_apple_sign_and_install_ipa(ipaPtr, udidPtr, &failure)
+                    }
+                }
+                try? FileManager.default.removeItem(at: temp)
+                if status != 0 {
+                    errorText = Self.takeAppleText(failure)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+            let finalError = errorText
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "签名并安装 IPA", detail: nil, error: finalError)
+            }
         }
     }
 

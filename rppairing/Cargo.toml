@@ -40,6 +40,9 @@ base64 = "0.22.1"
 libc = "0.2"
 tracing = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+isideload = { version = "1.0.3", default-features = false, features = ["fs-storage", "install", "tokio-mt"] }
+rootcause = "0.13"
+serde = { version = "1", features = ["derive"] }
 
 [profile.release]
 opt-level = "s"
