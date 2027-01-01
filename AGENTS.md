@@ -6,9 +6,13 @@ See `README.md` for scope and limitations.
 
 ## Layout
 - `iBridge/iBridgeApp.swift` — `@main` SwiftUI App
-- `iBridge/ContentView.swift` — single screen UI (device info, loopback test, capability audit, event log)
+- `iBridge/ContentView.swift` — single screen UI (device info, loopback test, self-pairing/control, capability audit, event log)
 - `iBridge/DeviceInfo.swift` — public device info via UIKit
 - `iBridge/LoopbackProbe.swift` — Network.framework loopback TCP test
+- `iBridge/SelfControlService.swift` — app-local pairing token handshake + command channel (`PING`/`STATUS`/`ECHO`/`ACTION`)
+- `iBridge/OnDevicePairing.swift` — iOS 27+ RPPairing host, Bonjour `_remotepairing-pairable-host._tcp`, BGContinuedProcessingTask, saves `Application Support/iBridge/rppairing.plist`
+- `iBridge/ib_rppairing.h`, `iBridge/iBridge-Bridging-Header.h` — C FFI header
+- `rppairing/` — Rust staticlib wrapping idevice 0.1.68 `PairableHost` (MIT), built by CI for iOS device/simulator
 - `iBridge/Capability.swift` — capability inventory model
 - `iBridge/LoggerStore.swift` — in-app log store
 - `iBridge/Info.plist` — explicit app manifest; registered in `project.pbxproj` but NOT in Resources build phase
@@ -24,7 +28,10 @@ See `README.md` for scope and limitations.
 - Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
   in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
   `UIApplicationSceneManifest` must exist.
-- ContentView shows Screen/Native resolution rows and version `0.2` to verify the installed build.
+- ContentView shows Screen/Native resolution rows and version `0.4` to verify the installed build.
+- App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record; remote control still needs a loopback VPN + developer services, so keep capability audit honest.
+- Rust static lib: CI runs `cargo build --release --target <aarch64-apple-ios|x86_64-apple-ios>` and copies `libib_rppairing.a` to `build/ios-arm64/lib` or `build/ios-sim/lib`; pbxproj links it only for matching SDK. Rust crate must stay type-checkable with `cargo check --manifest-path rppairing/Cargo.toml`.
+- On-device pairing Info.plist keys: `BGTaskSchedulerPermittedIdentifiers` (`$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*`), `NSBonjourServices`, `NSLocalNetworkUsageDescription`.
 - CI builds unsigned device app (`-configuration Release -sdk iphoneos`), verifies plist with python3/plistlib, uploads zip artifact.
 - `device` job has `needs: simulator` because only one macOS runner is available; running both in parallel makes the device job queue and get cancelled after 15 minutes.
 - Workflow uses macOS runner; cannot test on device locally. Push to `main` triggers CI.

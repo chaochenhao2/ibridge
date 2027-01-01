@@ -1,12 +1,16 @@
-# iBridge 0.1 — iPhone Self-Connection Probe
+# iBridge 0.4 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
-the same iPhone. It is **not** a Mac/Xcode emulator and does not claim to provide
-system-level control.
+the same iPhone. It is **not** a Mac/Xcode emulator.
 
 ## Included
 - Device/OS information using public UIKit APIs
 - A local TCP listener + client loopback probe using Network.framework
+- App-local self-pairing (token handshake) and self-control command channel
+  (`PING`, `STATUS`, `ECHO`, `ACTION loopback|clearlog|device`)
+- **On-device Remote Pairing host (iOS 27+)**: advertises
+  `_remotepairing-pairable-host._tcp`, lets the iPhone pair with iBridge from
+  Settings > Privacy & Security > Developer Mode, and saves the RPPairing plist
 - Capability report with explicit limitations
 - In-app event log
 
@@ -30,14 +34,26 @@ The loopback test only proves that this app can open a local TCP listener and
 connect to it from the same device. It does not prove that iOS's developer
 services are reachable from an app.
 
+On-device pairing uses the same device-initiated RPPairing flow as SideStore /
+SideInstaller: the app acts as the host, the user approves the pairing in
+Settings > Developer Mode, and the resulting pairing record is stored in
+Application Support (`iBridge/rppairing.plist`). Using that record to control the
+device requires a loopback VPN (e.g. WireGuard + Loopback.conf) and developer
+services; that control layer is not wired yet.
+
 ## Project structure
 - `iBridgeApp.swift` — app entry point
 - `ContentView.swift` — UI
 - `DeviceInfo.swift` — public device information
 - `LoopbackProbe.swift` — local TCP self-connection test
+- `SelfControlService.swift` — app-local pairing handshake and command channel
+- `OnDevicePairing.swift` — iOS 27+ on-device RPPairing host + Bonjour advertising
+- `ib_rppairing.h` / `iBridge-Bridging-Header.h` — C interface to the Rust helper
+- `rppairing/` — Rust static library (idevice crate, MIT) for RPPairing
 - `Capability.swift` — honest capability inventory
 - `LoggerStore.swift` — in-app log store
 - `Info.plist` — hand-written app manifest (launch screen, scene manifest, orientations)
+- `LaunchScreen.storyboard` — launch screen resource
 
 ## Screen compatibility
 `Info.plist` uses a traditional `UILaunchStoryboardName` (`LaunchScreen`) with

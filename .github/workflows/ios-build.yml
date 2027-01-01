@@ -22,6 +22,15 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Build Rust RPPairing (simulator)
+        run: |
+          rustup target add x86_64-apple-ios
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          export CARGO_TARGET_DIR=build/rppairing-target
+          cargo build --release --manifest-path rppairing/Cargo.toml --target x86_64-apple-ios
+          mkdir -p build/ios-sim/lib
+          cp build/rppairing-target/x86_64-apple-ios/release/libib_rppairing.a build/ios-sim/lib/
+
       - name: Build for iOS Simulator
         run: |
           set -o pipefail
@@ -81,6 +90,15 @@ jobs:
 
       - name: Show Xcode version
         run: xcodebuild -version
+
+      - name: Build Rust RPPairing (device)
+        run: |
+          rustup target add aarch64-apple-ios
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          export CARGO_TARGET_DIR=build/rppairing-target
+          cargo build --release --manifest-path rppairing/Cargo.toml --target aarch64-apple-ios
+          mkdir -p build/ios-arm64/lib
+          cp build/rppairing-target/aarch64-apple-ios/release/libib_rppairing.a build/ios-arm64/lib/
 
       - name: Build for iOS Device (unsigned)
         run: |
