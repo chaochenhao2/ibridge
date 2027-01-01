@@ -58,6 +58,12 @@ private func ibTwoFactorCallback(
     return TwoFactorBridge.shared.handle(request: text, outBuf: outBuf, outLen: outLen)
 }
 
+private func ibInstallProgressCallback(_ context: UnsafeMutableRawPointer?, _ percent: UInt32) {
+    Task { @MainActor in
+        DeviceControl.shared.updateInstallProgress(Int(percent))
+    }
+}
+
 /// Computer-mode control: loopback VPN + RPPairing tunnel + RSD services.
 @MainActor
 final class DeviceControl: ObservableObject {
@@ -103,6 +109,7 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var containerPreview = ""
     @Published private(set) var pcapInfo = ""
     @Published private(set) var pcapURL: URL?
+    @Published private(set) var installProgress: Int?
     @Published private(set) var diagnosticsText = ""
     @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
@@ -557,6 +564,7 @@ final class DeviceControl: ObservableObject {
     func installIPA(from url: URL) {
         guard deviceConnected, !busy else { return }
         busy = true
+        installProgress = 0
         lastMessage = "正在准备 IPA…"
         log("开始安装 IPA：\(url.lastPathComponent)")
         DispatchQueue.global(qos: .userInitiated).async {
@@ -568,7 +576,7 @@ final class DeviceControl: ObservableObject {
             var errorText: String?
             do {
                 try FileManager.default.copyItem(at: url, to: temp)
-                status = temp.path.withCString { ib_device_install_ipa($0, &failure) }
+                status = temp.path.withCString { ib_device_install_ipa_progress($0, ibInstallProgressCallback, nil, &failure) }
                 try? FileManager.default.removeItem(at: temp)
                 if status != 0 {
                     errorText = Self.errorText(failure)
@@ -584,8 +592,36 @@ final class DeviceControl: ObservableObject {
         }
     }
 
+    func updateInstallProgress(_ percent: Int) {
+        guard busy else { return }
+        installProgress = max(0, min(100, percent))
+        lastMessage = "正在安装 IPA… \(installProgress ?? 0)%"
+    }
+
+    func jitLaunchApp() {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        busy = true
+        lastMessage = "正在启动应用并启用 JIT…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = bundle.withCString { ib_device_jit_launch($0, &json, &failure) }
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDebug(status: status, label: "启动应用并启用 JIT", detail: jsonText, error: errorText)
+            }
+        }
+    }
+
     private func finishSimple(status: Int32, label: String, detail: String?, error: String?) {
         busy = false
+        installProgress = nil
         if status == 0 {
             lastMessage = detail.map { "\(label)成功：\($0)" } ?? "\(label)成功"
             log(lastMessage)

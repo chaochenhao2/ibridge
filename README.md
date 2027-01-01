@@ -1,4 +1,4 @@
-# iBridge 0.14 — iPhone Self-Connection Probe
+# iBridge 0.15 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -40,6 +40,10 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
   container via house_arrest
 - **Packet capture**: capture device traffic for 5 seconds into a `.pcap` file
   via pcapd
+- **IPA install progress**: installation_proxy progress callbacks shown as a
+  progress bar in the UI
+- **JIT launch**: launch an app suspended via DVT process control, disable its
+  memory limit, attach/detach the debugger to enable JIT
 - Capability report with explicit limitations
 - In-app event log
 

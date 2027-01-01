@@ -209,6 +209,14 @@ struct ContentView: View {
                     if deviceControl.busy {
                         ProgressView()
                     }
+                    if let progress = deviceControl.installProgress {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: Double(progress), total: 100)
+                            Text("安装进度 \(progress)%")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if deviceControl.deviceConnected {
                         Button("刷新设备信息") { deviceControl.refreshInfo() }
                         Button("读取应用列表") { deviceControl.listApps() }
@@ -463,6 +471,9 @@ struct ContentView: View {
                                 .keyboardType(.numberPad)
                                 .font(.system(.caption, design: .monospaced))
                             Button("附加到 PID（JIT 调试）") { deviceControl.jitAttach() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            Button("启动应用并启用 JIT（使用上方 Bundle ID）") { deviceControl.jitLaunchApp() }
                                 .buttonStyle(.bordered)
                                 .font(.caption)
                             if !deviceControl.debugResponse.isEmpty {
@@ -726,7 +737,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.14").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.15").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }

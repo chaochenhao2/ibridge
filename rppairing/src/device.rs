@@ -26,6 +26,7 @@ use idevice::house_arrest::HouseArrestClient;
 use idevice::misagent::MisagentClient;
 use idevice::pcapd::PcapdClient;
 use idevice::dvt::location_simulation::LocationSimulationClient;
+use idevice::dvt::process_control::ProcessControlClient;
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
@@ -770,13 +771,33 @@ async fn upload_app_bundle(
     Ok(())
 }
 
+pub type IbProgressCallback = Option<unsafe extern "C" fn(*mut std::ffi::c_void, u32)>;
+
+#[derive(Clone, Copy)]
+struct ProgressBridge {
+    callback: IbProgressCallback,
+    context: usize,
+}
+
 pub(crate) async fn install_local_app(local_app: &std::path::Path) -> Result<(), String> {
+    install_local_app_progress(local_app, None, ptr::null_mut()).await
+}
+
+pub(crate) async fn install_local_app_progress(
+    local_app: &std::path::Path,
+    callback: IbProgressCallback,
+    context: *mut std::ffi::c_void,
+) -> Result<(), String> {
     let app_name = local_app
         .file_name()
         .map(|v| v.to_string_lossy().to_string())
         .unwrap_or_else(|| "App.app".to_string());
     let remote_root = format!("/PublicStaging/{app_name}");
     let local = local_app.to_path_buf();
+    let bridge = ProgressBridge {
+        callback,
+        context: context as usize,
+    };
     with_session(|mut session| async move {
         let mut afc = session
             .handshake
@@ -796,12 +817,59 @@ pub(crate) async fn install_local_app(local_app: &std::path::Path) -> Result<(),
             plist::Value::String("Developer".to_string()),
         );
         client
-            .install(remote_root.clone(), Some(plist::Value::Dictionary(options)))
+            .install_with_callback(
+                remote_root.clone(),
+                Some(plist::Value::Dictionary(options)),
+                move |(percent, _state)| {
+                    let bridge = bridge;
+                    async move {
+                        if let Some(callback) = bridge.callback {
+                            unsafe {
+                                callback(
+                                    bridge.context as *mut std::ffi::c_void,
+                                    percent.min(100) as u32,
+                                );
+                            }
+                        }
+                    }
+                },
+                (),
+            )
             .await
             .map_err(|e| format!("安装失败：{e}"))?;
         Ok((session, ()))
     })
     .await
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_install_ipa_progress(
+    ipa_path: *const c_char,
+    callback: IbProgressCallback,
+    context: *mut std::ffi::c_void,
+    error: *mut *mut c_char,
+) -> i32 {
+    let path = crate::req_str(ipa_path).unwrap_or("").trim().to_string();
+    if path.is_empty() {
+        error_out(error, "IPA 路径为空");
+        return 1;
+    }
+    let (temp, app_dir) = match extract_ipa(&path) {
+        Ok(value) => value,
+        Err(message) => {
+            error_out(error, message);
+            return 1;
+        }
+    };
+    let result = runtime().block_on(install_local_app_progress(&app_dir, callback, context));
+    let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
 }
 
 #[no_mangle]
@@ -1804,6 +1872,79 @@ pub extern "C" fn ib_device_jit_attach(
         ib_device_debug_disconnect();
     }
     status
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_jit_launch(
+    bundle_id: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let launch = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut control = ProcessControlClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开进程控制通道失败：{e}"))?;
+        let pid = control
+            .launch_app(bundle, None, None, true, true)
+            .await
+            .map_err(|e| format!("挂起启动应用失败：{e}"))?;
+        let memory_limit_disabled = control.disable_memory_limit(pid).await.is_ok();
+        Ok((session, (pid, memory_limit_disabled)))
+    }));
+    let (pid, memory_limit_disabled) = match launch {
+        Ok(value) => value,
+        Err(message) => {
+            error_out(error, message);
+            return 1;
+        }
+    };
+    let connect = ib_device_debug_connect(error);
+    if connect != 0 {
+        return connect;
+    }
+    let command = format!("vAttach;{pid:x}");
+    let c_command = match std::ffi::CString::new(command) {
+        Ok(value) => value,
+        Err(_) => {
+            error_out(error, "调试命令编码失败");
+            return 1;
+        }
+    };
+    let mut attach_response: *mut c_char = ptr::null_mut();
+    let status = ib_device_debug_send(c_command.as_ptr(), &mut attach_response, error);
+    if !attach_response.is_null() {
+        unsafe { drop(std::ffi::CString::from_raw(attach_response)) };
+    }
+    if status != 0 {
+        ib_device_debug_disconnect();
+        return status;
+    }
+    let detach = std::ffi::CString::new("D").unwrap_or_default();
+    let mut ignored: *mut c_char = ptr::null_mut();
+    let _ = ib_device_debug_send(detach.as_ptr(), &mut ignored, ptr::null_mut());
+    if !ignored.is_null() {
+        unsafe { drop(std::ffi::CString::from_raw(ignored)) };
+    }
+    ib_device_debug_disconnect();
+    string_out(
+        out_json,
+        json!({
+            "pid": pid,
+            "memory_limit_disabled": memory_limit_disabled,
+        })
+        .to_string(),
+    );
+    0
 }
 
 #[no_mangle]

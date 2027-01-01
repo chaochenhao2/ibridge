@@ -77,6 +77,10 @@ int32_t ib_device_debug_connect(char **error);
 int32_t ib_device_debug_send(const char *command, char **out_response, char **error);
 void ib_device_debug_disconnect(void);
 int32_t ib_device_jit_attach(int32_t pid, char **out_response, char **error);
+typedef void (*IbProgressCallback)(void *context, uint32_t percent);
+int32_t ib_device_install_ipa_progress(const char *ipa_path, IbProgressCallback callback,
+                                       void *context, char **error);
+int32_t ib_device_jit_launch(const char *bundle_id, char **out_json, char **error);
 int32_t ib_device_crash_list(char **out_json, char **error);
 int32_t ib_device_crash_read(const char *name, uint8_t **out_data, size_t *out_len, char **error);
 int32_t ib_device_crash_delete(const char *name, char **error);
