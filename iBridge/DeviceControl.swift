@@ -81,6 +81,12 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var sysdiagnoseURL: URL?
     @Published private(set) var backupInfo = ""
     @Published var filePath = "/"
+    @Published var renameTarget = ""
+    @Published private(set) var ddiStatus = ""
+    @Published private(set) var ddiImageInfo = "未选择镜像"
+    @Published private(set) var ddiSignatureInfo = "未选择签名"
+    private var ddiImageData: Data?
+    private var ddiSignatureData: Data?
     @Published private(set) var filesText = ""
     @Published private(set) var filePreview = ""
     @Published private(set) var syslogText = ""
@@ -718,9 +724,12 @@ final class DeviceControl: ObservableObject {
             return
         }
         busy = true
+        let screen = UIScreen.main.nativeBounds.size
+        let nx = Int32(max(0, min(65535, Int((Double(x) / Double(screen.width) * 65535.0).rounded()))))
+        let ny = Int32(max(0, min(65535, Int((Double(y) / Double(screen.height) * 65535.0).rounded()))))
         DispatchQueue.global(qos: .userInitiated).async {
             var failure: UnsafeMutablePointer<CChar>?
-            let status = ib_device_tap(x, y, &failure)
+            let status = ib_device_tap(nx, ny, &failure)
             let errorText = Self.errorText(failure)
             Task { @MainActor in
                 DeviceControl.shared.finishSimple(status: status, label: "点击 (\(x),\(y))", detail: nil, error: errorText)
@@ -738,9 +747,17 @@ final class DeviceControl: ObservableObject {
             return
         }
         busy = true
+        let screen = UIScreen.main.nativeBounds.size
+        func normX(_ value: Int32) -> Int32 {
+            Int32(max(0, min(65535, Int((Double(value) / Double(screen.width) * 65535.0).rounded()))))
+        }
+        func normY(_ value: Int32) -> Int32 {
+            Int32(max(0, min(65535, Int((Double(value) / Double(screen.height) * 65535.0).rounded()))))
+        }
+        let nx1 = normX(x1), ny1 = normY(y1), nx2 = normX(x2), ny2 = normY(y2)
         DispatchQueue.global(qos: .userInitiated).async {
             var failure: UnsafeMutablePointer<CChar>?
-            let status = ib_device_swipe(x1, y1, x2, y2, 20, 12, &failure)
+            let status = ib_device_swipe(nx1, ny1, nx2, ny2, 20, 12, &failure)
             let errorText = Self.errorText(failure)
             Task { @MainActor in
                 DeviceControl.shared.finishSimple(status: status, label: "滑动", detail: nil, error: errorText)
@@ -1043,6 +1060,168 @@ final class DeviceControl: ObservableObject {
             lastMessage = error ?? "\(label)失败"
             log(lastMessage)
         }
+    }
+
+    func pressButton(_ name: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = name.withCString { ib_device_button($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "按键 \(name)", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func deletePath() {
+        guard deviceConnected, !busy else { return }
+        let path = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = path.withCString { ib_device_delete_path($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "删除 \(path)", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func makeDirectory() {
+        guard deviceConnected, !busy else { return }
+        let path = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = path.withCString { ib_device_mkdir($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "创建目录 \(path)", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func renamePath() {
+        guard deviceConnected, !busy else { return }
+        let source = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = renameTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            lastMessage = "请填写新路径"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = source.withCString { sourcePtr in
+                target.withCString { targetPtr in
+                    ib_device_rename(sourcePtr, targetPtr, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "重命名", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func queryDeveloperMode() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_developer_mode_status(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDDI(status: status, label: "开发者模式", detail: jsonText, error: errorText)
+            }
+        }
+    }
+
+    func lookupDeveloperImage() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_lookup_developer_image(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDDI(status: status, label: "查询开发者镜像", detail: jsonText, error: errorText)
+            }
+        }
+    }
+
+    func selectDDI(kind: String, from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            if kind == "image" {
+                ddiImageData = data
+                ddiImageInfo = "\(url.lastPathComponent)（\(data.count) 字节）"
+            } else {
+                ddiSignatureData = data
+                ddiSignatureInfo = "\(url.lastPathComponent)（\(data.count) 字节）"
+            }
+            lastMessage = "已选择 \(url.lastPathComponent)"
+        } catch {
+            lastMessage = "读取文件失败：\(error.localizedDescription)"
+        }
+    }
+
+    func mountDeveloperImage() {
+        guard deviceConnected, !busy else { return }
+        guard let image = ddiImageData, let signature = ddiSignatureData else {
+            lastMessage = "请先选择 DeveloperDiskImage.dmg 和对应签名文件"
+            return
+        }
+        busy = true
+        lastMessage = "正在上传并挂载开发者镜像…"
+        log("开始挂载开发者镜像")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = image.withUnsafeBytes { imageRaw -> Int32 in
+                signature.withUnsafeBytes { sigRaw -> Int32 in
+                    let imageBase = imageRaw.bindMemory(to: UInt8.self).baseAddress
+                    let sigBase = sigRaw.bindMemory(to: UInt8.self).baseAddress
+                    return ib_device_mount_developer_image(imageBase, image.count, sigBase, signature.count, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDDI(status: status, label: "挂载开发者镜像", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func unmountDeveloperImage() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_unmount_developer_image(&failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDDI(status: status, label: "卸载开发者镜像", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    private func finishDDI(status: Int32, label: String, detail: String?, error: String?) {
+        busy = false
+        if status == 0 {
+            ddiStatus = detail.map { "\(label)成功：\($0)" } ?? "\(label)成功"
+            lastMessage = ddiStatus
+        } else {
+            ddiStatus = error ?? "\(label)失败"
+            lastMessage = ddiStatus
+        }
+        log(lastMessage)
     }
 
     func power(_ action: String) {

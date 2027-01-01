@@ -5,6 +5,8 @@ private enum IPAImportMode {
     case signed
     case appleSign
     case afcUpload
+    case ddiImage
+    case ddiSignature
 }
 
 struct ContentView: View {
@@ -298,6 +300,54 @@ struct ContentView: View {
                                 }
                                 .frame(maxHeight: 180)
                             }
+                            TextField("重命名/移动目标路径", text: $deviceControl.renameTarget)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("创建目录") { deviceControl.makeDirectory() }
+                                Button("删除路径", role: .destructive) { deviceControl.deletePath() }
+                                Button("重命名/移动") { deviceControl.renamePath() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                        }
+                        DisclosureGroup("开发者镜像（DDI）") {
+                            HStack {
+                                Button("选择镜像") {
+                                    importerMode = .ddiImage
+                                    showIPAImporter = true
+                                }
+                                Button("选择签名") {
+                                    importerMode = .ddiSignature
+                                    showIPAImporter = true
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            Text("镜像：\(deviceControl.ddiImageInfo)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("签名：\(deviceControl.ddiSignatureInfo)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Button("查询开发者模式") { deviceControl.queryDeveloperMode() }
+                                Button("查询已挂载") { deviceControl.lookupDeveloperImage() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            HStack {
+                                Button("挂载镜像") { deviceControl.mountDeveloperImage() }
+                                Button("卸载镜像", role: .destructive) { deviceControl.unmountDeveloperImage() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.ddiStatus.isEmpty {
+                                Text(deviceControl.ddiStatus)
+                                    .font(.caption2)
+                                    .textSelection(.enabled)
+                            }
                         }
                         DisclosureGroup("触控与输入（HID）") {
                             HStack {
@@ -332,6 +382,16 @@ struct ContentView: View {
                                 Button("发送文本") { deviceControl.typeText() }
                                 Button("左旋") { deviceControl.rotateDevice("left") }
                                 Button("右旋") { deviceControl.rotateDevice("right") }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 6)], alignment: .leading, spacing: 6) {
+                                Button("Home") { deviceControl.pressButton("home") }
+                                Button("电源") { deviceControl.pressButton("power") }
+                                Button("音量+") { deviceControl.pressButton("volume-up") }
+                                Button("音量-") { deviceControl.pressButton("volume-down") }
+                                Button("静音") { deviceControl.pressButton("mute") }
+                                Button("Siri") { deviceControl.pressButton("siri") }
                             }
                             .buttonStyle(.bordered)
                             .font(.caption)
@@ -484,7 +544,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.10").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.11").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -512,7 +572,7 @@ struct ContentView: View {
         }
         .fileImporter(
             isPresented: $showIPAImporter,
-            allowedContentTypes: importerMode == .afcUpload ? [.item] : [UTType(filenameExtension: "ipa") ?? .data]
+            allowedContentTypes: importerMode == .afcUpload ? [.item] : (importerMode == .ddiImage || importerMode == .ddiSignature) ? [.data] : [UTType(filenameExtension: "ipa") ?? .data]
         ) { result in
             if case .success(let url) = result {
                 switch importerMode {
@@ -522,6 +582,10 @@ struct ContentView: View {
                     deviceControl.signAndInstallIPA(from: url)
                 case .afcUpload:
                     deviceControl.uploadFile(from: url)
+                case .ddiImage:
+                    deviceControl.selectDDI(kind: "image", from: url)
+                case .ddiSignature:
+                    deviceControl.selectDDI(kind: "signature", from: url)
                 }
             } else if case .failure(let error) = result {
                 logs.add("选择 IPA 失败：\(error.localizedDescription)")

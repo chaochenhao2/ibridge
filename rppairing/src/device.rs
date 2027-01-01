@@ -23,6 +23,7 @@ use idevice::core_device::{
 };
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::remote_server::RemoteServerClient;
+use idevice::mobile_image_mounter::ImageMounter;
 use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
@@ -1307,6 +1308,260 @@ pub extern "C" fn ib_device_restore(
             )
             .await
             .map_err(|e| format!("恢复失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_button(name: *const c_char, error: *mut *mut c_char) -> i32 {
+    let name = crate::req_str(name).unwrap_or("").trim().to_lowercase();
+    let (usage_page, usage_code, hold_ms): (u64, u64, u64) = match name.as_str() {
+        "home" => (0x0C, 0x40, 80),
+        "power" | "lock" | "sleep" => (0x0C, 0x30, 200),
+        "volume-up" => (0x0C, 0xE9, 80),
+        "volume-down" => (0x0C, 0xEA, 80),
+        "mute" => (0x0C, 0xE2, 80),
+        "siri" => (0x0C, 0xCF, 1200),
+        _ => {
+            error_out(error, format!("未知按键：{name}"));
+            return 1;
+        }
+    };
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut hid = session
+            .handshake
+            .connect::<IndigoHidClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 Indigo HID 失败：{e}"))?;
+        hid.send_button(usage_page, usage_code, ButtonState::Down)
+            .await
+            .map_err(|e| format!("按键按下失败：{e}"))?;
+        tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+        hid.send_button(usage_page, usage_code, ButtonState::Up)
+            .await
+            .map_err(|e| format!("按键抬起失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_delete_path(path: *const c_char, error: *mut *mut c_char) -> i32 {
+    let path = crate::req_str(path).unwrap_or("").trim().to_string();
+    if path.is_empty() || path == "/" {
+        error_out(error, "无效路径");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        let is_dir = afc
+            .get_file_info_raw(path.clone())
+            .await
+            .ok()
+            .and_then(|info| info.get("st_ifmt").cloned())
+            .map(|kind| kind.contains("Directory"))
+            .unwrap_or(false);
+        if is_dir {
+            afc.remove_all(path.clone())
+                .await
+                .map_err(|e| format!("删除目录失败：{e}"))?;
+        } else {
+            afc.remove(path.clone())
+                .await
+                .map_err(|e| format!("删除文件失败：{e}"))?;
+        }
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_mkdir(path: *const c_char, error: *mut *mut c_char) -> i32 {
+    let path = crate::req_str(path).unwrap_or("").trim().to_string();
+    if path.is_empty() {
+        error_out(error, "路径为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        afc.mk_dir(path)
+            .await
+            .map_err(|e| format!("创建目录失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_rename(
+    source: *const c_char,
+    target: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let source = crate::req_str(source).unwrap_or("").trim().to_string();
+    let target = crate::req_str(target).unwrap_or("").trim().to_string();
+    if source.is_empty() || target.is_empty() {
+        error_out(error, "源路径或目标路径为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        afc.rename(source, target)
+            .await
+            .map_err(|e| format!("重命名失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_developer_mode_status(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut mounter = session
+            .handshake
+            .connect::<ImageMounter>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接镜像挂载服务失败：{e}"))?;
+        let enabled = mounter
+            .query_developer_mode_status()
+            .await
+            .map_err(|e| format!("查询开发者模式失败：{e}"))?;
+        Ok((session, json!({"developer_mode": enabled})))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_lookup_developer_image(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut mounter = session
+            .handshake
+            .connect::<ImageMounter>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接镜像挂载服务失败：{e}"))?;
+        let signature = mounter
+            .lookup_image("Developer")
+            .await
+            .map_err(|e| format!("查询已挂载镜像失败：{e}"))?;
+        Ok((session, json!({"mounted": true, "signature_bytes": signature.len()})))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_mount_developer_image(
+    image: *const u8,
+    image_len: usize,
+    signature: *const u8,
+    signature_len: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    if image.is_null() || image_len == 0 || signature.is_null() || signature_len == 0 {
+        error_out(error, "开发者镜像或签名文件为空");
+        return 1;
+    }
+    let image = unsafe { std::slice::from_raw_parts(image, image_len) }.to_vec();
+    let signature = unsafe { std::slice::from_raw_parts(signature, signature_len) }.to_vec();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut mounter = session
+            .handshake
+            .connect::<ImageMounter>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接镜像挂载服务失败：{e}"))?;
+        mounter
+            .mount_developer(&image, signature)
+            .await
+            .map_err(|e| format!("挂载开发者镜像失败（iOS 17+ 可能需要个性化镜像）：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_unmount_developer_image(error: *mut *mut c_char) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut mounter = session
+            .handshake
+            .connect::<ImageMounter>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接镜像挂载服务失败：{e}"))?;
+        mounter
+            .unmount_image("/Developer")
+            .await
+            .map_err(|e| format!("卸载开发者镜像失败：{e}"))?;
         Ok((session, ()))
     }));
     match result {

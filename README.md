@@ -1,4 +1,4 @@
-# iBridge 0.10 — iPhone Self-Connection Probe
+# iBridge 0.11 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -25,6 +25,10 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
 - **Location simulation**: set/clear GPS coordinates via DVT location simulation
 - **Sysdiagnose + backup/restore**: capture sysdiagnose, mobilebackup2 backup to
   Application Support and restore from it
+- **Hardware buttons**: Home, power/lock, volume, mute, Siri
+- **AFC mutations**: mkdir, delete, rename/move
+- **Developer Disk Image**: query Developer Mode, lookup/mount/unmount DDI from
+  user-supplied `.dmg` + signature files
 - Capability report with explicit limitations
 - In-app event log
 

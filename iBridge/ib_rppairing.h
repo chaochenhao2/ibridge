@@ -60,6 +60,16 @@ int32_t ib_device_sysdiagnose(uint8_t **out_data, size_t *out_len,
                               char **out_name, char **error);
 int32_t ib_device_backup(const char *backup_root, const char *udid, char **error);
 int32_t ib_device_restore(const char *backup_root, const char *udid, char **error);
+int32_t ib_device_button(const char *name, char **error);
+int32_t ib_device_delete_path(const char *path, char **error);
+int32_t ib_device_mkdir(const char *path, char **error);
+int32_t ib_device_rename(const char *source, const char *target, char **error);
+int32_t ib_device_developer_mode_status(char **out_json, char **error);
+int32_t ib_device_lookup_developer_image(char **out_json, char **error);
+int32_t ib_device_mount_developer_image(const uint8_t *image, size_t image_len,
+                                        const uint8_t *signature, size_t signature_len,
+                                        char **error);
+int32_t ib_device_unmount_developer_image(char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */
