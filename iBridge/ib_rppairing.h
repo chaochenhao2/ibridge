@@ -38,6 +38,13 @@ int32_t ib_device_info(char **out_json, char **error);
 int32_t ib_device_list_apps(char **out_json, char **error);
 int32_t ib_device_screenshot(uint8_t **out_data, size_t *out_len, char **error);
 int32_t ib_device_power(const char *action, char **error);
+int32_t ib_device_launch_app(const char *bundle_id, char **out_json, char **error);
+int32_t ib_device_uninstall_app(const char *bundle_id, char **error);
+int32_t ib_device_list_dir(const char *path, char **out_json, char **error);
+int32_t ib_device_read_file(const char *path, uint8_t **out_data, size_t *out_len, char **error);
+int32_t ib_device_write_file(const char *path, const uint8_t *data, size_t data_len, char **error);
+int32_t ib_device_syslog(int32_t max_lines, int32_t timeout_ms, char **out_json, char **error);
+int32_t ib_device_install_ipa(const char *ipa_path, char **error);
 void ib_device_free_string(char *string);
 void ib_device_free_bytes(uint8_t *bytes, size_t len);
 

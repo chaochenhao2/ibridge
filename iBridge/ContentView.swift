@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var logs = LoggerStore()
@@ -7,6 +8,7 @@ struct ContentView: View {
     @ObservedObject private var pairing = OnDevicePairing.shared
     @ObservedObject private var deviceControl = DeviceControl.shared
     @State private var powerAction: String?
+    @State private var showIPAImporter = false
     private let device = DeviceInfo.current
 
     var body: some View {
@@ -199,6 +201,8 @@ struct ContentView: View {
                         Button("刷新设备信息") { deviceControl.refreshInfo() }
                         Button("读取应用列表") { deviceControl.listApps() }
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
+                        Button("读取系统日志") { deviceControl.readSyslog() }
+                        Button("安装已签名 IPA") { showIPAImporter = true }
                         Button("重启设备", role: .destructive) { powerAction = "restart" }
                         Button("关机", role: .destructive) { powerAction = "shutdown" }
                         if !deviceControl.infoText.isEmpty {
@@ -212,6 +216,17 @@ struct ContentView: View {
                                 .scaledToFit()
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
+                        if !deviceControl.syslogText.isEmpty {
+                            DisclosureGroup("系统日志") {
+                                ScrollView {
+                                    Text(deviceControl.syslogText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                            }
+                        }
                         if !deviceControl.appsText.isEmpty {
                             DisclosureGroup("应用列表") {
                                 ScrollView {
@@ -221,6 +236,46 @@ struct ContentView: View {
                                         .textSelection(.enabled)
                                 }
                                 .frame(maxHeight: 260)
+                            }
+                        }
+                        TextField("应用 Bundle ID（启动/卸载用）", text: $deviceControl.bundleID)
+                            .font(.system(.caption, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        HStack {
+                            Button("启动应用") { deviceControl.launchApp() }
+                            Button("卸载应用", role: .destructive) { deviceControl.uninstallApp() }
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
+                        DisclosureGroup("文件管理（AFC）") {
+                            TextField("设备路径，例如 /PublicStaging", text: $deviceControl.filePath)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("列出目录") { deviceControl.listDir() }
+                                Button("读取文件") { deviceControl.readFile() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.filesText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.filesText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 180)
+                            }
+                            if !deviceControl.filePreview.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.filePreview)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 180)
                             }
                         }
                     }
@@ -272,7 +327,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.6").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.7").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -296,6 +351,16 @@ struct ContentView: View {
                 default:
                     return "未知操作 \(action)"
                 }
+            }
+        }
+        .fileImporter(
+            isPresented: $showIPAImporter,
+            allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]
+        ) { result in
+            if case .success(let url) = result {
+                deviceControl.installIPA(from: url)
+            } else if case .failure(let error) = result {
+                logs.add("选择 IPA 失败：\(error.localizedDescription)")
             }
         }
         .onOpenURL { url in

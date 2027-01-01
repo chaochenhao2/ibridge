@@ -8,18 +8,22 @@ use std::ffi::c_char;
 use std::net::IpAddr;
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use idevice::remote_pairing::{
     connect_tls_psk_tunnel_native, RemotePairingClient, RpPairingFile, RpPairingSocket,
 };
+use idevice::afc::opcode::AfcFopenMode;
+use idevice::afc::AfcClient;
+use idevice::core_device::AppServiceClient;
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::rsd::RsdHandshake;
 use idevice::screenshotr::ScreenshotService;
+use idevice::syslog_relay::SyslogRelayClient;
 use idevice::tcp::handle::AdapterHandle;
-use idevice::RsdService;
+use idevice::{ReadWrite, RsdService};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 
@@ -387,6 +391,417 @@ pub unsafe extern "C" fn ib_device_power(
         }
         Ok((session, ()))
     }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_launch_app(
+    bundle_id: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<AppServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 appservice 失败：{e}"))?;
+        let launched = service
+            .launch_application(bundle, &[], true, false, None, None, None)
+            .await
+            .map_err(|e| format!("启动应用失败：{e}"))?;
+        Ok((session, json!({"pid": launched.pid})))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_uninstall_app(
+    bundle_id: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<InstallationProxyClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 installation_proxy 失败：{e}"))?;
+        client
+            .uninstall(bundle, None)
+            .await
+            .map_err(|e| format!("卸载应用失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_list_dir(
+    path: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let path = crate::req_str(path).unwrap_or("/").trim().to_string();
+    let path = if path.is_empty() { "/".to_string() } else { path };
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        let names = afc
+            .list_dir(path.clone())
+            .await
+            .map_err(|e| format!("读取目录失败：{e}"))?;
+        let mut entries = Vec::new();
+        for name in names {
+            if name == "." || name == ".." {
+                continue;
+            }
+            let full = if path == "/" {
+                format!("/{name}")
+            } else {
+                format!("{}/{}", path.trim_end_matches('/'), name)
+            };
+            let (size, kind) = match afc.get_file_info_raw(full).await {
+                Ok(info) => (
+                    info.get("st_size").cloned().unwrap_or_default(),
+                    info.get("st_ifmt").cloned().unwrap_or_default(),
+                ),
+                Err(_) => (String::new(), String::new()),
+            };
+            entries.push(json!({"name": name, "size": size, "type": kind}));
+        }
+        Ok((session, Value::Array(entries)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_read_file(
+    path: *const c_char,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let path = crate::req_str(path).unwrap_or("").trim().to_string();
+    if path.is_empty() {
+        error_out(error, "文件路径为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        let mut file = afc
+            .open(path, AfcFopenMode::RdOnly)
+            .await
+            .map_err(|e| format!("打开文件失败：{e}"))?;
+        let data = file
+            .read_entire()
+            .await
+            .map_err(|e| format!("读取文件失败：{e}"))?;
+        let _ = file.close().await;
+        Ok((session, data))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_write_file(
+    path: *const c_char,
+    data: *const u8,
+    data_len: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let path = crate::req_str(path).unwrap_or("").trim().to_string();
+    if path.is_empty() || data.is_null() {
+        error_out(error, "文件路径或数据为空");
+        return 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        let mut file = afc
+            .open(path, AfcFopenMode::WrOnly)
+            .await
+            .map_err(|e| format!("打开文件写入失败：{e}"))?;
+        file.write_entire(&bytes)
+            .await
+            .map_err(|e| format!("写入文件失败：{e}"))?;
+        let _ = file.close().await;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_syslog(
+    max_lines: i32,
+    timeout_ms: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let max_lines = max_lines.max(1) as usize;
+    let timeout = Duration::from_millis(timeout_ms.max(100) as u64);
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<SyslogRelayClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 syslog_relay 失败：{e}"))?;
+        let deadline = Instant::now() + timeout;
+        let mut lines = Vec::new();
+        while lines.len() < max_lines {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left.min(Duration::from_millis(800)), client.next()).await {
+                Ok(Ok(line)) => lines.push(line),
+                _ => break,
+            }
+        }
+        Ok((session, json!(lines)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn extract_ipa(path: &str) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("无法打开 IPA：{e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("无法读取 IPA 压缩包：{e}"))?;
+    let temp = std::env::temp_dir().join(format!("ibridge-ipa-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    let mut app_name: Option<String> = None;
+
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| format!("读取 IPA 条目失败：{e}"))?;
+        let name = entry.name().to_string();
+        let Some(rest) = name.strip_prefix("Payload/") else {
+            continue;
+        };
+        let mut components = rest.split('/');
+        let Some(app) = components.next() else {
+            continue;
+        };
+        if !app.ends_with(".app") {
+            continue;
+        }
+        if app_name.is_none() {
+            app_name = Some(app.to_string());
+        }
+        if app_name.as_deref() != Some(app) {
+            continue;
+        }
+        let relative = components.collect::<Vec<_>>().join("/");
+        let destination = if relative.is_empty() {
+            temp.join(app)
+        } else {
+            temp.join(app).join(&relative)
+        };
+        if entry.is_dir() || name.ends_with('/') {
+            std::fs::create_dir_all(&destination)
+                .map_err(|e| format!("创建目录失败：{e}"))?;
+        } else {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+            }
+            let mut output =
+                std::fs::File::create(&destination).map_err(|e| format!("写入文件失败：{e}"))?;
+            std::io::copy(&mut entry, &mut output)
+                .map_err(|e| format!("解压文件失败：{e}"))?;
+        }
+    }
+
+    let app = app_name.ok_or_else(|| "IPA 中没有 Payload/*.app".to_string())?;
+    let app_dir = temp.join(&app);
+    Ok((temp, app_dir))
+}
+
+fn collect_upload_tree(
+    root: &std::path::Path,
+    current: &std::path::Path,
+    dirs: &mut Vec<String>,
+    files: &mut Vec<(String, std::path::PathBuf)>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(current).map_err(|e| format!("读取目录失败：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取目录项失败：{e}"))?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|e| format!("路径计算失败：{e}"))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if path.is_dir() {
+            dirs.push(relative);
+            collect_upload_tree(root, &path, dirs, files)?;
+        } else if path.is_file() {
+            files.push((relative, path));
+        }
+    }
+    Ok(())
+}
+
+async fn upload_app_bundle(
+    afc: &mut AfcClient,
+    remote_root: &str,
+    local_root: &std::path::Path,
+) -> Result<(), String> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    collect_upload_tree(local_root, local_root, &mut dirs, &mut files)?;
+    let _ = afc.mk_dir(remote_root).await;
+    for dir in dirs {
+        let _ = afc.mk_dir(format!("{remote_root}/{dir}")).await;
+    }
+    for (relative, path) in files {
+        let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
+        let remote_path = format!("{remote_root}/{relative}");
+        let mut file = afc
+            .open(remote_path.clone(), AfcFopenMode::WrOnly)
+            .await
+            .map_err(|e| format!("上传 {remote_path} 失败：{e}"))?;
+        file.write_entire(&bytes)
+            .await
+            .map_err(|e| format!("写入 {remote_path} 失败：{e}"))?;
+        let _ = file.close().await;
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_device_install_ipa(
+    ipa_path: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let path = crate::req_str(ipa_path).unwrap_or("").trim().to_string();
+    if path.is_empty() {
+        error_out(error, "IPA 路径为空");
+        return 1;
+    }
+    let (temp, app_dir) = match extract_ipa(&path) {
+        Ok(value) => value,
+        Err(message) => {
+            error_out(error, message);
+            return 1;
+        }
+    };
+    let app_name = app_dir
+        .file_name()
+        .map(|v| v.to_string_lossy().to_string())
+        .unwrap_or_else(|| "App.app".to_string());
+    let remote_root = format!("/PublicStaging/{app_name}");
+
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut afc = session
+            .handshake
+            .connect::<AfcClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 AFC 失败：{e}"))?;
+        upload_app_bundle(&mut afc, &remote_root, &app_dir).await?;
+
+        let mut client = session
+            .handshake
+            .connect::<InstallationProxyClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 installation_proxy 失败：{e}"))?;
+        let mut options = plist::Dictionary::new();
+        options.insert(
+            "PackageType".to_string(),
+            plist::Value::String("Developer".to_string()),
+        );
+        client
+            .install(remote_root.clone(), Some(plist::Value::Dictionary(options)))
+            .await
+            .map_err(|e| format!("安装失败（IPA 需要已签名）：{e}"))?;
+        Ok((session, ()))
+    }));
+    let _ = std::fs::remove_dir_all(&temp);
     match result {
         Ok(()) => 0,
         Err(message) => {
