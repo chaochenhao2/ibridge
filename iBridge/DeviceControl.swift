@@ -5,7 +5,7 @@ import UIKit
 /// Computer-mode control: loopback VPN + RPPairing tunnel + RSD services.
 @MainActor
 final class DeviceControl: ObservableObject {
-    @Published private(set) var loopbackState = 0
+    @Published private(set) var loopbackState: Int32 = 0
     @Published private(set) var loopbackSeenMS: Int64 = -1
     @Published private(set) var deviceConnected = false
     @Published private(set) var busy = false
