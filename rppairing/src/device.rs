@@ -30,6 +30,7 @@ use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::rsd::RsdHandshake;
 use idevice::screenshotr::ScreenshotService;
+use idevice::springboardservices::SpringBoardServicesClient;
 use idevice::syslog_relay::SyslogRelayClient;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::{ReadWrite, RsdService};
@@ -1566,6 +1567,130 @@ pub extern "C" fn ib_device_unmount_developer_image(error: *mut *mut c_char) -> 
     }));
     match result {
         Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn plist_to_json(value: &plist::Value) -> Value {
+    match value {
+        plist::Value::String(v) => Value::String(v.clone()),
+        plist::Value::Integer(v) => v
+            .as_signed()
+            .map(|n| Value::from(n))
+            .or_else(|| v.as_unsigned().map(Value::from))
+            .unwrap_or(Value::Null),
+        plist::Value::Real(v) => Value::from(*v),
+        plist::Value::Boolean(v) => Value::Bool(*v),
+        plist::Value::Data(v) => Value::String(
+            v.iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(""),
+        ),
+        plist::Value::Date(v) => Value::String(format!("{v:?}")),
+        plist::Value::Array(items) => Value::Array(items.iter().map(plist_to_json).collect()),
+        plist::Value::Dictionary(dict) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in dict {
+                map.insert(key.clone(), plist_to_json(item));
+            }
+            Value::Object(map)
+        }
+        _ => Value::String(format!("{value:?}")),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_diagnostics(
+    kind: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let kind = crate::req_str(kind).unwrap_or("battery").trim().to_lowercase();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut relay = session
+            .handshake
+            .connect::<DiagnosticsRelayClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 diagnostics_relay 失败：{e}"))?;
+        let dict = match kind.as_str() {
+            "battery" => relay
+                .gasguage()
+                .await
+                .map_err(|e| format!("读取电池信息失败：{e}"))?,
+            "wifi" => relay
+                .wifi()
+                .await
+                .map_err(|e| format!("读取 Wi-Fi 信息失败：{e}"))?,
+            "nand" => relay
+                .nand()
+                .await
+                .map_err(|e| format!("读取存储信息失败：{e}"))?,
+            "all" => relay
+                .all()
+                .await
+                .map_err(|e| format!("读取诊断信息失败：{e}"))?,
+            other => return Err(format!("未知诊断类型：{other}")),
+        };
+        let value = dict
+            .map(|d| plist_to_json(&plist::Value::Dictionary(d)))
+            .unwrap_or(Value::Null);
+        Ok((session, value))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_app_icon(
+    bundle_id: *const c_char,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<SpringBoardServicesClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 SpringBoard 服务失败：{e}"))?;
+        let data = service
+            .get_icon_pngdata(bundle)
+            .await
+            .map_err(|e| format!("获取应用图标失败：{e}"))?;
+        Ok((session, data))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
         Err(message) => {
             error_out(error, message);
             1

@@ -90,7 +90,12 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var filesText = ""
     @Published private(set) var filePreview = ""
     @Published private(set) var syslogText = ""
+    @Published private(set) var syslogStreaming = false
+    @Published private(set) var diagnosticsText = ""
+    @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
+    private var syslogTimer: Timer?
+    private var syslogBusy = false
     @Published private(set) var lastMessage = ""
     @Published private(set) var deviceUDID = ""
     @Published var appleID = ""
@@ -267,11 +272,14 @@ final class DeviceControl: ObservableObject {
     }
 
     func disconnect() {
+        stopSyslogStream()
         ib_device_disconnect()
         deviceConnected = false
         infoText = "未连接"
         appsText = ""
         screenshot = nil
+        diagnosticsText = ""
+        appIcon = nil
         lastMessage = "已断开设备"
         log("已断开设备")
     }
@@ -1222,6 +1230,130 @@ final class DeviceControl: ObservableObject {
             lastMessage = ddiStatus
         }
         log(lastMessage)
+    }
+
+    func loadDiagnostics(_ kind: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = kind.withCString { ib_device_diagnostics($0, &json, &failure) }
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDiagnostics(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishDiagnostics(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json else {
+            lastMessage = error ?? "读取诊断信息失败"
+            log(lastMessage)
+            return
+        }
+        if let data = json.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data),
+           let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: pretty, encoding: .utf8) {
+            diagnosticsText = text
+        } else {
+            diagnosticsText = json
+        }
+        lastMessage = "诊断信息已更新"
+        log(lastMessage)
+    }
+
+    func loadAppIcon() {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = bundle.withCString { ib_device_app_icon($0, &bytes, &length, &failure) }
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishAppIcon(status: status, data: data, error: errorText)
+            }
+        }
+    }
+
+    private func finishAppIcon(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data, let image = UIImage(data: data) else {
+            lastMessage = error ?? "获取应用图标失败"
+            log(lastMessage)
+            return
+        }
+        appIcon = image
+        lastMessage = "已获取应用图标（\(data.count) 字节）"
+        log(lastMessage)
+    }
+
+    func toggleSyslogStream() {
+        if syslogStreaming {
+            stopSyslogStream()
+            return
+        }
+        guard deviceConnected else { return }
+        syslogStreaming = true
+        syslogText = ""
+        syslogTimer?.invalidate()
+        syslogTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { _ in
+            Task { @MainActor in
+                DeviceControl.shared.pollSyslog()
+            }
+        }
+        pollSyslog()
+        log("已开启实时日志")
+    }
+
+    func stopSyslogStream() {
+        syslogTimer?.invalidate()
+        syslogTimer = nil
+        if syslogStreaming {
+            syslogStreaming = false
+            log("已停止实时日志")
+        }
+    }
+
+    private func pollSyslog() {
+        guard deviceConnected, syslogStreaming, !syslogBusy else { return }
+        syslogBusy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_syslog(60, 1200, &json, &failure)
+            let jsonText = Self.takeText(json)
+            ib_device_free_string(failure)
+            Task { @MainActor in
+                DeviceControl.shared.appendSyslogChunk(status: status, json: jsonText)
+            }
+        }
+    }
+
+    private func appendSyslogChunk(status: Int32, json: String?) {
+        syslogBusy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [String], !list.isEmpty else {
+            return
+        }
+        let existing = syslogText.isEmpty ? [] : syslogText.components(separatedBy: "\n")
+        let combined = existing + list
+        syslogText = combined.suffix(300).joined(separator: "\n")
     }
 
     func power(_ action: String) {

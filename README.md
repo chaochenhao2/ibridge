@@ -1,4 +1,4 @@
-# iBridge 0.11 — iPhone Self-Connection Probe
+# iBridge 0.12 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -29,6 +29,8 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
 - **AFC mutations**: mkdir, delete, rename/move
 - **Developer Disk Image**: query Developer Mode, lookup/mount/unmount DDI from
   user-supplied `.dmg` + signature files
+- **Diagnostics & icons**: battery/Wi-Fi/NAND/all diagnostics, app icon PNG,
+  real-time syslog stream
 - Capability report with explicit limitations
 - In-app event log
 

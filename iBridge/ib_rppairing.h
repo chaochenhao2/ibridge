@@ -70,6 +70,9 @@ int32_t ib_device_mount_developer_image(const uint8_t *image, size_t image_len,
                                         const uint8_t *signature, size_t signature_len,
                                         char **error);
 int32_t ib_device_unmount_developer_image(char **error);
+int32_t ib_device_diagnostics(const char *kind, char **out_json, char **error);
+int32_t ib_device_app_icon(const char *bundle_id, uint8_t **out_data, size_t *out_len,
+                           char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */

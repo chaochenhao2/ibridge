@@ -211,7 +211,14 @@ struct ContentView: View {
                         Button("刷新设备信息") { deviceControl.refreshInfo() }
                         Button("读取应用列表") { deviceControl.listApps() }
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
-                        Button("读取系统日志") { deviceControl.readSyslog() }
+                        HStack {
+                            Button("读取系统日志") { deviceControl.readSyslog() }
+                            Button(deviceControl.syslogStreaming ? "停止实时日志" : "开始实时日志") {
+                                deviceControl.toggleSyslogStream()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
                         Button("采集系统诊断") { deviceControl.captureSysdiagnose() }
                         if let url = deviceControl.sysdiagnoseURL {
                             ShareLink(item: url) {
@@ -264,9 +271,36 @@ struct ContentView: View {
                         HStack {
                             Button("启动应用") { deviceControl.launchApp() }
                             Button("卸载应用", role: .destructive) { deviceControl.uninstallApp() }
+                            Button("获取图标") { deviceControl.loadAppIcon() }
                         }
                         .buttonStyle(.bordered)
                         .font(.caption)
+                        if let icon = deviceControl.appIcon {
+                            Image(uiImage: icon)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 64, height: 64)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        DisclosureGroup("设备诊断") {
+                            HStack {
+                                Button("电池") { deviceControl.loadDiagnostics("battery") }
+                                Button("Wi-Fi") { deviceControl.loadDiagnostics("wifi") }
+                                Button("存储") { deviceControl.loadDiagnostics("nand") }
+                                Button("全部") { deviceControl.loadDiagnostics("all") }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.diagnosticsText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.diagnosticsText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                            }
+                        }
                         DisclosureGroup("文件管理（AFC）") {
                             TextField("设备路径，例如 /PublicStaging", text: $deviceControl.filePath)
                                 .font(.system(.caption, design: .monospaced))
@@ -544,7 +578,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.11").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.12").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
