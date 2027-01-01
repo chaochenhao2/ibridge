@@ -45,6 +45,15 @@ int32_t ib_device_read_file(const char *path, uint8_t **out_data, size_t *out_le
 int32_t ib_device_write_file(const char *path, const uint8_t *data, size_t data_len, char **error);
 int32_t ib_device_syslog(int32_t max_lines, int32_t timeout_ms, char **out_json, char **error);
 int32_t ib_device_install_ipa(const char *ipa_path, char **error);
+int32_t ib_device_tap(int32_t x, int32_t y, char **error);
+int32_t ib_device_swipe(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                        int32_t steps, int32_t delay_ms, char **error);
+int32_t ib_device_type_text(const char *text, char **error);
+int32_t ib_device_clipboard_get(char **out_json, char **error);
+int32_t ib_device_clipboard_set(const char *text, char **error);
+int32_t ib_device_rotate(const char *direction, char **out_json, char **error);
+int32_t ib_device_processes(char **out_json, char **error);
+int32_t ib_device_kill_process(int32_t pid, char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */

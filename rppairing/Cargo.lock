@@ -1414,6 +1414,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "ed25519-dalek",
+ "flate2",
  "futures",
  "hkdf",
  "hmac 0.12.1",
@@ -1437,6 +1438,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "web-time",
  "x25519-dalek",
 ]
 

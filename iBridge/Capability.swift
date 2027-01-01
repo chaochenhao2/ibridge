@@ -28,7 +28,7 @@ struct Capability: Identifiable {
         .init(name: "配对后的远程控制", detail: "支持 LocalDevVPN 一键回环（WireGuard 备用），通过 RPPairing 隧道读取设备信息、应用列表、系统日志、AFC 文件，启动/卸载应用，截屏，并可重启/关机。", status: .available),
         .init(name: "安装 IPA", detail: "支持 Apple ID 登录（含双重认证）在设备端签名并安装任意 IPA，也可直接安装已签名 IPA。", status: .available),
         .init(name: "自身生命周期管理", detail: "只能在 iOS 生命周期规则内管理本 App 的界面和任务。", status: .limited),
-        .init(name: "控制 iOS 系统界面", detail: "沙箱 App 无法注入全局触摸，也无法控制主屏幕或其他 App。", status: .unavailable),
+        .init(name: "控制 iOS 系统界面", detail: "通过配对后的 HID 通道可点击、滑动、输入文本、旋转屏幕和读写剪贴板。", status: .available),
         .init(name: "Apple 配对 / Lockdown", detail: "普通 App 无法直接访问 Lockdown 服务。", status: .unavailable),
         .init(name: "静默安装任意 IPA", detail: "普通 App 没有公开接口可静默安装任意应用。", status: .unavailable),
         .init(name: "全局触摸注入", detail: "没有公开接口可向主屏幕或其他 App 注入触摸。", status: .unavailable),

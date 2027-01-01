@@ -15,7 +15,10 @@ use idevice::remote_pairing::{
 };
 use idevice::afc::opcode::AfcFopenMode;
 use idevice::afc::AfcClient;
-use idevice::core_device::AppServiceClient;
+use idevice::core_device::{
+    AppServiceClient, ButtonState, IndigoHidClient, OrientationServiceClient,
+    PasteboardServiceClient, RotationDirection, UniversalHidServiceClient,
+};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -807,6 +810,318 @@ pub unsafe extern "C" fn ib_device_install_ipa(
     };
     let result = runtime().block_on(install_local_app(&app_dir));
     let _ = std::fs::remove_dir_all(&temp);
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_tap(x: i32, y: i32, error: *mut *mut c_char) -> i32 {
+    if x < 0 || y < 0 {
+        error_out(error, "坐标不能为负数");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut hid = session
+            .handshake
+            .connect::<UniversalHidServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 HID 服务失败：{e}"))?;
+        hid.tap(x as u16, y as u16)
+            .await
+            .map_err(|e| format!("点击失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_swipe(
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    steps: i32,
+    delay_ms: i32,
+    error: *mut *mut c_char,
+) -> i32 {
+    if x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 {
+        error_out(error, "坐标不能为负数");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut hid = session
+            .handshake
+            .connect::<UniversalHidServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 HID 服务失败：{e}"))?;
+        hid.drag(
+            x1 as u16,
+            y1 as u16,
+            x2 as u16,
+            y2 as u16,
+            steps.max(1) as u32,
+            delay_ms.max(1) as u64,
+        )
+        .await
+        .map_err(|e| format!("滑动失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn hid_key(ch: char) -> Option<(u64, bool)> {
+    match ch {
+        'a'..='z' => Some((0x04 + (ch as u64 - 'a' as u64), false)),
+        'A'..='Z' => Some((0x04 + (ch as u64 - 'A' as u64), true)),
+        '1'..='9' => Some((0x1E + (ch as u64 - '1' as u64), false)),
+        '0' => Some((0x27, false)),
+        ' ' => Some((0x2C, false)),
+        '\n' => Some((0x28, false)),
+        '\t' => Some((0x2B, false)),
+        '-' => Some((0x2D, false)),
+        '_' => Some((0x2D, true)),
+        '=' => Some((0x2E, false)),
+        '+' => Some((0x2E, true)),
+        '[' => Some((0x2F, false)),
+        '{' => Some((0x2F, true)),
+        ']' => Some((0x30, false)),
+        '}' => Some((0x30, true)),
+        '\\' => Some((0x31, false)),
+        '|' => Some((0x31, true)),
+        ';' => Some((0x33, false)),
+        ':' => Some((0x33, true)),
+        '\'' => Some((0x34, false)),
+        '"' => Some((0x34, true)),
+        '`' => Some((0x35, false)),
+        '~' => Some((0x35, true)),
+        ',' => Some((0x36, false)),
+        '<' => Some((0x36, true)),
+        '.' => Some((0x37, false)),
+        '>' => Some((0x37, true)),
+        '/' => Some((0x38, false)),
+        '?' => Some((0x38, true)),
+        '!' => Some((0x1E, true)),
+        '@' => Some((0x1F, true)),
+        '#' => Some((0x20, true)),
+        '$' => Some((0x21, true)),
+        '%' => Some((0x22, true)),
+        '^' => Some((0x23, true)),
+        '&' => Some((0x24, true)),
+        '*' => Some((0x25, true)),
+        '(' => Some((0x26, true)),
+        ')' => Some((0x27, true)),
+        _ => None,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_type_text(text: *const c_char, error: *mut *mut c_char) -> i32 {
+    let text = crate::req_str(text).unwrap_or("").to_string();
+    if text.is_empty() {
+        error_out(error, "输入文本为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut hid = session
+            .handshake
+            .connect::<IndigoHidClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 Indigo HID 失败：{e}"))?;
+        for ch in text.chars() {
+            let Some((usage, shift)) = hid_key(ch) else {
+                return Err(format!("暂不支持输入字符：{ch}"));
+            };
+            if shift {
+                hid.send_keyboard(0xE1, ButtonState::Down)
+                    .await
+                    .map_err(|e| format!("按键失败：{e}"))?;
+            }
+            hid.send_keyboard(usage, ButtonState::Down)
+                .await
+                .map_err(|e| format!("按键失败：{e}"))?;
+            hid.send_keyboard(usage, ButtonState::Up)
+                .await
+                .map_err(|e| format!("按键失败：{e}"))?;
+            if shift {
+                hid.send_keyboard(0xE1, ButtonState::Up)
+                    .await
+                    .map_err(|e| format!("按键失败：{e}"))?;
+            }
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_clipboard_get(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut pasteboard = session
+            .handshake
+            .connect::<PasteboardServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接剪贴板服务失败：{e}"))?;
+        let snapshot = pasteboard
+            .get("general")
+            .await
+            .map_err(|e| format!("读取剪贴板失败：{e}"))?;
+        Ok((session, json!({"text": snapshot.text().unwrap_or_default()})))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_clipboard_set(text: *const c_char, error: *mut *mut c_char) -> i32 {
+    let text = crate::req_str(text).unwrap_or("").to_string();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut pasteboard = session
+            .handshake
+            .connect::<PasteboardServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接剪贴板服务失败：{e}"))?;
+        pasteboard
+            .set_text(&text, "general")
+            .await
+            .map_err(|e| format!("写入剪贴板失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_rotate(
+    direction: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let direction = crate::req_str(direction).unwrap_or("right").trim().to_lowercase();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<OrientationServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接方向服务失败：{e}"))?;
+        let dir = if direction == "left" {
+            RotationDirection::Left
+        } else {
+            RotationDirection::Right
+        };
+        let state = service
+            .rotate(dir)
+            .await
+            .map_err(|e| format!("旋转失败：{e}"))?;
+        Ok((session, json!({"orientation": format!("{:?}", state.orientation), "locked": state.locked})))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_processes(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<AppServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 appservice 失败：{e}"))?;
+        let processes = service
+            .list_processes()
+            .await
+            .map_err(|e| format!("读取进程列表失败：{e}"))?;
+        let list: Vec<Value> = processes
+            .into_iter()
+            .map(|process| {
+                json!({
+                    "pid": process.pid,
+                    "path": process.executable_url.map(|url| url.relative).unwrap_or_default(),
+                })
+            })
+            .collect();
+        Ok((session, Value::Array(list)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_kill_process(pid: i32, error: *mut *mut c_char) -> i32 {
+    if pid <= 0 {
+        error_out(error, "无效的 PID");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<AppServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 appservice 失败：{e}"))?;
+        service
+            .send_signal(pid as u32, 9)
+            .await
+            .map_err(|e| format!("结束进程失败：{e}"))?;
+        Ok((session, ()))
+    }));
     match result {
         Ok(()) => 0,
         Err(message) => {

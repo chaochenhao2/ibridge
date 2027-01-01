@@ -68,6 +68,14 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var infoText = "未连接"
     @Published private(set) var appsText = ""
     @Published var bundleID = ""
+    @Published var tapX = "585"
+    @Published var tapY = "1266"
+    @Published var swipeEndX = "585"
+    @Published var swipeEndY = "400"
+    @Published var inputText = ""
+    @Published var clipboardText = ""
+    @Published var processPID = ""
+    @Published private(set) var processesText = ""
     @Published var filePath = "/"
     @Published private(set) var filesText = ""
     @Published private(set) var filePreview = ""
@@ -695,6 +703,204 @@ final class DeviceControl: ObservableObject {
             let finalError = errorText
             Task { @MainActor in
                 DeviceControl.shared.finishSimple(status: status, label: "签名并安装 IPA", detail: nil, error: finalError)
+            }
+        }
+    }
+
+    func tapScreen() {
+        guard deviceConnected, !busy else { return }
+        guard let x = Int32(tapX.trimmingCharacters(in: .whitespaces)), let y = Int32(tapY.trimmingCharacters(in: .whitespaces)) else {
+            lastMessage = "请输入有效坐标"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_tap(x, y, &failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "点击 (\(x),\(y))", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func swipeScreen() {
+        guard deviceConnected, !busy else { return }
+        guard let x1 = Int32(tapX.trimmingCharacters(in: .whitespaces)),
+              let y1 = Int32(tapY.trimmingCharacters(in: .whitespaces)),
+              let x2 = Int32(swipeEndX.trimmingCharacters(in: .whitespaces)),
+              let y2 = Int32(swipeEndY.trimmingCharacters(in: .whitespaces)) else {
+            lastMessage = "请输入有效坐标"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_swipe(x1, y1, x2, y2, 20, 12, &failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "滑动", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func typeText() {
+        guard deviceConnected, !busy else { return }
+        let text = inputText
+        guard !text.isEmpty else {
+            lastMessage = "请输入要发送的文本"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = text.withCString { ib_device_type_text($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "输入文本", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func readClipboard() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_clipboard_get(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishClipboard(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishClipboard(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            lastMessage = error ?? "读取剪贴板失败"
+            log(lastMessage)
+            return
+        }
+        clipboardText = dict["text"] as? String ?? ""
+        lastMessage = "已读取设备剪贴板"
+        log(lastMessage)
+    }
+
+    func writeClipboard() {
+        guard deviceConnected, !busy else { return }
+        let text = clipboardText
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = text.withCString { ib_device_clipboard_set($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "写入剪贴板", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func rotateDevice(_ direction: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = direction.withCString { ib_device_rotate($0, &json, &failure) }
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "旋转屏幕", detail: jsonText, error: errorText)
+            }
+        }
+    }
+
+    func listProcesses() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_processes(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishProcesses(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishProcesses(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "读取进程列表失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.prefix(120).map { item -> String in
+            let pid = (item["pid"] as? NSNumber)?.intValue ?? 0
+            let path = item["path"] as? String ?? ""
+            return "\(pid)  \(path)"
+        }
+        processesText = "共 \(list.count) 个进程" + (list.count > 120 ? "（显示前 120 个）" : "") + "\n" + lines.joined(separator: "\n")
+        lastMessage = "已读取 \(list.count) 个进程"
+        log(lastMessage)
+    }
+
+    func killProcess() {
+        guard deviceConnected, !busy else { return }
+        guard let pid = Int32(processPID.trimmingCharacters(in: .whitespaces)) else {
+            lastMessage = "请输入有效 PID"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_kill_process(pid, &failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "结束进程 \(pid)", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func uploadFile(from url: URL) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在上传文件…"
+        log("上传文件：\(url.lastPathComponent)")
+        let directory = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = url.lastPathComponent
+        let clean = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let target = clean.isEmpty ? "/\(name)" : "/\(clean)/\(name)"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var failure: UnsafeMutablePointer<CChar>?
+            var status: Int32 = 1
+            var errorText: String?
+            do {
+                let data = try Data(contentsOf: url)
+                status = data.withUnsafeBytes { raw -> Int32 in
+                    let base = raw.bindMemory(to: UInt8.self).baseAddress
+                    return target.withCString { pathPtr in
+                        ib_device_write_file(pathPtr, base, data.count, &failure)
+                    }
+                }
+                if status != 0 {
+                    errorText = Self.errorText(failure)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+            let finalError = errorText
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "上传文件到 \(target)", detail: nil, error: finalError)
             }
         }
     }

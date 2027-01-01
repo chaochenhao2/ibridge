@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 private enum IPAImportMode {
     case signed
     case appleSign
+    case afcUpload
 }
 
 struct ContentView: View {
@@ -265,6 +266,10 @@ struct ContentView: View {
                             HStack {
                                 Button("列出目录") { deviceControl.listDir() }
                                 Button("读取文件") { deviceControl.readFile() }
+                                Button("上传文件到当前目录") {
+                                    importerMode = .afcUpload
+                                    showIPAImporter = true
+                                }
                             }
                             .buttonStyle(.bordered)
                             .font(.caption)
@@ -285,6 +290,75 @@ struct ContentView: View {
                                         .textSelection(.enabled)
                                 }
                                 .frame(maxHeight: 180)
+                            }
+                        }
+                        DisclosureGroup("触控与输入（HID）") {
+                            HStack {
+                                TextField("X", text: $deviceControl.tapX)
+                                    .keyboardType(.numberPad)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("Y", text: $deviceControl.tapY)
+                                    .keyboardType(.numberPad)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            .font(.system(.caption, design: .monospaced))
+                            HStack {
+                                Button("点击") { deviceControl.tapScreen() }
+                                Button("滑动到 X2/Y2") { deviceControl.swipeScreen() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            HStack {
+                                TextField("X2", text: $deviceControl.swipeEndX)
+                                    .keyboardType(.numberPad)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("Y2", text: $deviceControl.swipeEndY)
+                                    .keyboardType(.numberPad)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            .font(.system(.caption, design: .monospaced))
+                            TextField("要输入的文本（英文/数字/常用符号）", text: $deviceControl.inputText)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("发送文本") { deviceControl.typeText() }
+                                Button("左旋") { deviceControl.rotateDevice("left") }
+                                Button("右旋") { deviceControl.rotateDevice("right") }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                        }
+                        DisclosureGroup("剪贴板") {
+                            TextField("剪贴板文本", text: $deviceControl.clipboardText)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("读取设备剪贴板") { deviceControl.readClipboard() }
+                                Button("写入设备剪贴板") { deviceControl.writeClipboard() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                        }
+                        DisclosureGroup("进程管理") {
+                            TextField("PID", text: $deviceControl.processPID)
+                                .keyboardType(.numberPad)
+                                .font(.system(.caption, design: .monospaced))
+                            HStack {
+                                Button("列出进程") { deviceControl.listProcesses() }
+                                Button("结束进程", role: .destructive) { deviceControl.killProcess() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.processesText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.processesText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 200)
                             }
                         }
                     }
@@ -368,7 +442,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.8").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.9").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -396,13 +470,16 @@ struct ContentView: View {
         }
         .fileImporter(
             isPresented: $showIPAImporter,
-            allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]
+            allowedContentTypes: importerMode == .afcUpload ? [.item] : [UTType(filenameExtension: "ipa") ?? .data]
         ) { result in
             if case .success(let url) = result {
-                if importerMode == .appleSign {
-                    deviceControl.signAndInstallIPA(from: url)
-                } else {
+                switch importerMode {
+                case .signed:
                     deviceControl.installIPA(from: url)
+                case .appleSign:
+                    deviceControl.signAndInstallIPA(from: url)
+                case .afcUpload:
+                    deviceControl.uploadFile(from: url)
                 }
             } else if case .failure(let error) = result {
                 logs.add("选择 IPA 失败：\(error.localizedDescription)")
