@@ -77,12 +77,19 @@ jobs:
           name: build-log-simulator
           path: build-simulator.log
 
+      - name: Package simulator app
+        if: success()
+        run: |
+          ditto -c -k --keepParent \
+            build/Build/Products/Debug-iphonesimulator/iBridge.app \
+            iBridge-simulator-app.zip
+
       - name: Upload simulator app
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: iBridge-simulator-app
-          path: build/Build/Products/Debug-iphonesimulator/iBridge.app
+          path: iBridge-simulator-app.zip
 
   device:
     name: Build iBridge (iOS Device)
@@ -201,3 +208,66 @@ jobs:
         with:
           name: iBridge-device-unsigned-app
           path: iBridge-unsigned-device.zip
+
+  release:
+    name: Create GitHub Release
+    needs: [simulator, device]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          VERSION=$(python3 -c "import plistlib; print(plistlib.load(open('iBridge/Info.plist','rb'))['CFBundleShortVersionString'])")
+          SHORT_SHA=${GITHUB_SHA::7}
+          TAG="v${VERSION}-${GITHUB_RUN_NUMBER}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=iBridge ${VERSION} (build ${GITHUB_RUN_NUMBER}, ${SHORT_SHA})" >> "$GITHUB_OUTPUT"
+
+      - name: Download device artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iBridge-device-unsigned-app
+          path: dist
+
+      - name: Download simulator artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iBridge-simulator-app
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.title }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          NOTES=$(cat <<EOF
+          自动构建发布版 iBridge ${VERSION}（run ${GITHUB_RUN_NUMBER}，提交 ${GITHUB_SHA::7}）。
+
+          - iBridge-unsigned-device.zip：真机未签名 App（需自行签名安装）
+          - iBridge-simulator-app.zip：iOS 模拟器构建
+          EOF
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/iBridge-unsigned-device.zip \
+              dist/iBridge-simulator-app.zip \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" \
+              dist/iBridge-unsigned-device.zip \
+              dist/iBridge-simulator-app.zip \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi

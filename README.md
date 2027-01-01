@@ -70,3 +70,9 @@ If the launch screen is missing or malformed, iOS runs the app in legacy
 compatibility mode: enlarged UI and black bars at the top/bottom.
 Do not rely on `INFOPLIST_KEY_*_Generation` build settings for these keys.
 CI verifies the built `Info.plist` and compiled storyboard.
+
+## Releases
+Every successful build on `main` (or manual `workflow_dispatch`) creates a GitHub
+Release tagged `v<CFBundleShortVersionString>-<run_number>` and attaches:
+- `iBridge-unsigned-device.zip` — unsigned device app, re-sign to install
+- `iBridge-simulator-app.zip` — iOS Simulator build
