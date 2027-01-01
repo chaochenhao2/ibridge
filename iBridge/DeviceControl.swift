@@ -91,11 +91,16 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var filePreview = ""
     @Published private(set) var syslogText = ""
     @Published private(set) var syslogStreaming = false
+    @Published private(set) var liveScreen = false
+    @Published var debugCommand = ""
+    @Published private(set) var debugResponse = ""
     @Published private(set) var diagnosticsText = ""
     @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
     private var syslogTimer: Timer?
     private var syslogBusy = false
+    private var liveScreenTimer: Timer?
+    private var liveScreenBusy = false
     @Published private(set) var lastMessage = ""
     @Published private(set) var deviceUDID = ""
     @Published var appleID = ""
@@ -273,6 +278,8 @@ final class DeviceControl: ObservableObject {
 
     func disconnect() {
         stopSyslogStream()
+        stopLiveScreen()
+        ib_device_debug_disconnect()
         ib_device_disconnect()
         deviceConnected = false
         infoText = "未连接"
@@ -1354,6 +1361,130 @@ final class DeviceControl: ObservableObject {
         let existing = syslogText.isEmpty ? [] : syslogText.components(separatedBy: "\n")
         let combined = existing + list
         syslogText = combined.suffix(300).joined(separator: "\n")
+    }
+
+    func toggleLiveScreen() {
+        if liveScreen {
+            stopLiveScreen()
+            return
+        }
+        guard deviceConnected else { return }
+        liveScreen = true
+        liveScreenTimer?.invalidate()
+        liveScreenTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            Task { @MainActor in
+                DeviceControl.shared.pollScreenshot()
+            }
+        }
+        pollScreenshot()
+        log("已开启实时画面")
+    }
+
+    func stopLiveScreen() {
+        liveScreenTimer?.invalidate()
+        liveScreenTimer = nil
+        if liveScreen {
+            liveScreen = false
+            log("已停止实时画面")
+        }
+    }
+
+    private func pollScreenshot() {
+        guard deviceConnected, liveScreen, !liveScreenBusy else { return }
+        liveScreenBusy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_screenshot(&bytes, &length, &failure)
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            ib_device_free_string(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishLiveScreenshot(data: data)
+            }
+        }
+    }
+
+    private func finishLiveScreenshot(data: Data?) {
+        liveScreenBusy = false
+        if let data, let image = UIImage(data: data) {
+            screenshot = image
+        }
+    }
+
+    func debugConnect() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_debug_connect(&failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDebug(status: status, label: "连接调试器", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func debugSend() {
+        guard deviceConnected, !busy else { return }
+        let command = debugCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else {
+            lastMessage = "请输入调试命令"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var response: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = command.withCString { ib_device_debug_send($0, &response, &failure) }
+            let responseText = Self.takeText(response)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDebug(status: status, label: "发送调试命令", detail: responseText, error: errorText)
+            }
+        }
+    }
+
+    func debugDisconnect() {
+        ib_device_debug_disconnect()
+        debugResponse = ""
+        lastMessage = "已断开调试器"
+        log(lastMessage)
+    }
+
+    func jitAttach() {
+        guard deviceConnected, !busy else { return }
+        guard let pid = Int32(processPID.trimmingCharacters(in: .whitespaces)) else {
+            lastMessage = "请先填写要附加的 PID"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var response: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_jit_attach(pid, &response, &failure)
+            let responseText = Self.takeText(response)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDebug(status: status, label: "附加调试器 PID \(pid)", detail: responseText, error: errorText)
+            }
+        }
+    }
+
+    private func finishDebug(status: Int32, label: String, detail: String?, error: String?) {
+        busy = false
+        if status == 0 {
+            debugResponse = detail ?? ""
+            lastMessage = detail?.isEmpty == false ? "\(label)成功：\(detail!)" : "\(label)成功"
+        } else {
+            debugResponse = error ?? ""
+            lastMessage = error ?? "\(label)失败"
+        }
+        log(lastMessage)
     }
 
     func power(_ action: String) {

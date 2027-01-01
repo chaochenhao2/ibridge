@@ -30,7 +30,8 @@ See `README.md` for scope and limitations.
 - Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
   in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
   `UIApplicationSceneManifest` must exist.
-- ContentView shows Screen/Native resolution rows and version `0.12` to verify the installed build.
+- ContentView shows Screen/Native resolution rows and version `0.13` to verify the installed build.
+- Live screen polls `ib_device_screenshot` every 1s in Swift (`toggleLiveScreen`). Debugger/JIT: `ib_device_debug_connect`/`ib_device_debug_send`/`ib_device_debug_disconnect` wrap `DebugProxyClient` with a global `DEBUG_SESSION`; `ib_device_jit_attach` sends `vAttach;<hex pid>` then detaches.
 - Diagnostics (`ib_device_diagnostics`): DiagnosticsRelayClient gasguage/wifi/nand/all converted to JSON. App icon: SpringBoardServicesClient `get_icon_pngdata`. Real-time syslog: Swift timer polls `ib_device_syslog` every 2s and keeps last 300 lines.
 - UniversalHid `tap`/`drag` take normalized 0–65535 coordinates; Swift converts from native pixel X/Y using `UIScreen.main.nativeBounds`.
 - Hardware buttons: `ib_device_button` (IndigoHidClient usage page 0x0C: home 0x40, power 0x30, vol 0xE9/0xEA, mute 0xE2, siri 0xCF).

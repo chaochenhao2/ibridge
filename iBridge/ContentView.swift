@@ -211,6 +211,9 @@ struct ContentView: View {
                         Button("刷新设备信息") { deviceControl.refreshInfo() }
                         Button("读取应用列表") { deviceControl.listApps() }
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
+                        Button(deviceControl.liveScreen ? "停止实时画面" : "开始实时画面") {
+                            deviceControl.toggleLiveScreen()
+                        }
                         HStack {
                             Button("读取系统日志") { deviceControl.readSyslog() }
                             Button(deviceControl.syslogStreaming ? "停止实时日志" : "开始实时日志") {
@@ -442,6 +445,34 @@ struct ContentView: View {
                             .buttonStyle(.bordered)
                             .font(.caption)
                         }
+                        DisclosureGroup("调试器 / JIT") {
+                            TextField("调试命令，例如 qSupported / vAttach;1a2b", text: $deviceControl.debugCommand)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("连接调试器") { deviceControl.debugConnect() }
+                                Button("发送命令") { deviceControl.debugSend() }
+                                Button("断开", role: .destructive) { deviceControl.debugDisconnect() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            TextField("要附加的 PID", text: $deviceControl.processPID)
+                                .keyboardType(.numberPad)
+                                .font(.system(.caption, design: .monospaced))
+                            Button("附加到 PID（JIT 调试）") { deviceControl.jitAttach() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.debugResponse.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.debugResponse)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 180)
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -578,7 +609,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.12").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.13").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }

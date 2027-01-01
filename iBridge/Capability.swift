@@ -29,10 +29,10 @@ struct Capability: Identifiable {
         .init(name: "安装 IPA", detail: "支持 Apple ID 登录（含双重认证）在设备端签名并安装任意 IPA，也可直接安装已签名 IPA。", status: .available),
         .init(name: "自身生命周期管理", detail: "只能在 iOS 生命周期规则内管理本 App 的界面和任务。", status: .limited),
         .init(name: "控制 iOS 系统界面", detail: "通过配对后的 HID 通道可点击、滑动、输入文本、旋转屏幕、按硬件键和读写剪贴板。", status: .available),
-        .init(name: "Apple 配对 / Lockdown", detail: "普通 App 无法直接访问 Lockdown 服务。", status: .unavailable),
-        .init(name: "静默安装任意 IPA", detail: "普通 App 没有公开接口可静默安装任意应用。", status: .unavailable),
-        .init(name: "全局触摸注入", detail: "没有公开接口可向主屏幕或其他 App 注入触摸。", status: .unavailable),
-        .init(name: "读取全系统日志", detail: "App 无法随意读取完整设备控制台日志。", status: .unavailable),
-        .init(name: "开发者服务", detail: "配对后可访问 HID、DVT 定位、诊断、备份恢复等开发者服务。", status: .available)
+        .init(name: "Apple 配对 / Lockdown", detail: "通过 RPPairing 隧道可访问 lockdownd 与 RSD 开发者服务。", status: .available),
+        .init(name: "静默安装任意 IPA", detail: "配对后可经 installation_proxy 安装 IPA，支持 Apple ID 签名后安装。", status: .available),
+        .init(name: "全局触摸注入", detail: "通过配对后的 UniversalHid 通道向设备注入触摸与拖动。", status: .available),
+        .init(name: "读取全系统日志", detail: "通过 syslog_relay 读取并轮询设备系统日志。", status: .available),
+        .init(name: "开发者服务", detail: "配对后可访问 HID、DVT 定位、诊断、备份恢复、调试代理（debug_proxy）与 JIT 附加、实时画面等开发者服务。", status: .available)
     ]
 }

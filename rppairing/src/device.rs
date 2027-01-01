@@ -25,6 +25,7 @@ use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
+use idevice::debug_proxy::{DebugProxyClient, DebugserverCommand};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -46,6 +47,7 @@ struct DeviceSession {
 }
 
 static SESSION: Mutex<Option<DeviceSession>> = Mutex::new(None);
+static DEBUG_SESSION: Mutex<Option<DebugProxyClient<Box<dyn ReadWrite>>>> = Mutex::new(None);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
@@ -1696,6 +1698,108 @@ pub extern "C" fn ib_device_app_icon(
             1
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_debug_connect(error: *mut *mut c_char) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<DebugProxyClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接调试服务失败：{e}"))?;
+        if let Ok(mut slot) = DEBUG_SESSION.lock() {
+            *slot = Some(client);
+        }
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_debug_send(
+    command: *const c_char,
+    out_response: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let command = crate::req_str(command).unwrap_or("").trim().to_string();
+    if command.is_empty() {
+        error_out(error, "调试命令为空");
+        return 1;
+    }
+    let client = DEBUG_SESSION.lock().ok().and_then(|mut slot| slot.take());
+    let Some(mut client) = client else {
+        error_out(error, "尚未连接调试器");
+        return 1;
+    };
+    let result = runtime().block_on(async {
+        client
+            .send_command(DebugserverCommand::new(command, Vec::new()))
+            .await
+            .map_err(|e| format!("调试命令失败：{e}"))
+    });
+    if let Ok(mut slot) = DEBUG_SESSION.lock() {
+        *slot = Some(client);
+    }
+    match result {
+        Ok(response) => {
+            string_out(out_response, response.unwrap_or_default());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_debug_disconnect() {
+    if let Ok(mut slot) = DEBUG_SESSION.lock() {
+        *slot = None;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_jit_attach(
+    pid: i32,
+    out_response: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    if pid <= 0 {
+        error_out(error, "无效的 PID");
+        return 1;
+    }
+    let command = format!("vAttach;{pid:x}");
+    let connect = ib_device_debug_connect(error);
+    if connect != 0 {
+        return connect;
+    }
+    let c_command = match std::ffi::CString::new(command) {
+        Ok(value) => value,
+        Err(_) => {
+            error_out(error, "调试命令编码失败");
+            return 1;
+        }
+    };
+    let status = ib_device_debug_send(c_command.as_ptr(), out_response, error);
+    if status == 0 {
+        // Give the debugger a moment to attach, then detach so the app keeps running.
+        let detach = std::ffi::CString::new("D").unwrap_or_default();
+        let mut ignored: *mut c_char = ptr::null_mut();
+        let _ = ib_device_debug_send(detach.as_ptr(), &mut ignored, ptr::null_mut());
+        if !ignored.is_null() {
+            unsafe { drop(std::ffi::CString::from_raw(ignored)) };
+        }
+        ib_device_debug_disconnect();
+    }
+    status
 }
 
 #[no_mangle]

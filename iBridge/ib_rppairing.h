@@ -73,6 +73,10 @@ int32_t ib_device_unmount_developer_image(char **error);
 int32_t ib_device_diagnostics(const char *kind, char **out_json, char **error);
 int32_t ib_device_app_icon(const char *bundle_id, uint8_t **out_data, size_t *out_len,
                            char **error);
+int32_t ib_device_debug_connect(char **error);
+int32_t ib_device_debug_send(const char *command, char **out_response, char **error);
+void ib_device_debug_disconnect(void);
+int32_t ib_device_jit_attach(int32_t pid, char **out_response, char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */

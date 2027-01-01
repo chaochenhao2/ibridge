@@ -1,4 +1,4 @@
-# iBridge 0.12 — iPhone Self-Connection Probe
+# iBridge 0.13 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -31,6 +31,9 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
   user-supplied `.dmg` + signature files
 - **Diagnostics & icons**: battery/Wi-Fi/NAND/all diagnostics, app icon PNG,
   real-time syslog stream
+- **Live screen**: poll screenshots continuously for a live view of the device
+- **Debugger / JIT**: connect to the device debug proxy, send GDB-style
+  debugserver commands, and attach to a PID for JIT debugging
 - Capability report with explicit limitations
 - In-app event log
 
@@ -58,8 +61,9 @@ On-device pairing uses the same device-initiated RPPairing flow as SideStore /
 SideInstaller: the app acts as the host, the user approves the pairing in
 Settings > Developer Mode, and the resulting pairing record is stored in
 Application Support (`iBridge/rppairing.plist`). Using that record to control the
-device requires a loopback VPN (e.g. WireGuard + Loopback.conf) and developer
-services; that control layer is not wired yet.
+device requires a loopback VPN (LocalDevVPN or WireGuard + Loopback.conf); once
+connected, iBridge speaks RPPairing → TLS-PSK → RSD directly to the device's
+developer services.
 
 ## Project structure
 - `iBridgeApp.swift` — app entry point
