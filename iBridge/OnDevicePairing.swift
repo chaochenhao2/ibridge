@@ -26,7 +26,7 @@ final class OnDevicePairing: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var backgroundLimited = false
-    @Published private(set) var pairingFileInfo = "Not paired"
+    @Published private(set) var pairingFileInfo = "未配对"
     var onLog: ((String) -> Void)?
 
     static var isSupported: Bool {
@@ -46,13 +46,13 @@ final class OnDevicePairing: ObservableObject {
     var statusText: String {
         switch phase {
         case .idle:
-            return "Not paired"
+            return "未配对"
         case .waiting:
-            return "Waiting for Settings…"
+            return "等待在设置中配对…"
         case .pin(let code):
-            return "PIN \(code)"
+            return "配对码 \(code)"
         case .paired(let device):
-            return "Paired (\(device))"
+            return "已配对（\(device)）"
         case .failed(let message):
             return message
         }
@@ -68,26 +68,26 @@ final class OnDevicePairing: ObservableObject {
     private init() {}
 
     private func log(_ message: String) {
-        onLog?("Pairing: \(message)")
+        onLog?("配对：\(message)")
     }
 
     func start() {
         guard Self.isSupported else {
-            phase = .failed("On-device pairing requires iOS 27 or later.")
+            phase = .failed("设备端配对需要 iOS 27 或更高版本。")
             return
         }
         guard !isActive, session == nil else { return }
 
         var error: UnsafeMutablePointer<CChar>?
         guard let session = ib_rp_new(Self.hostName, &error) else {
-            phase = .failed(Self.takeString(error) ?? "Could not open the pairing port.")
+            phase = .failed(Self.takeString(error) ?? "无法打开配对端口。")
             return
         }
         self.session = session
         phase = .waiting
         backgroundLimited = false
-        pairingFileInfo = "Waiting for pairing…"
-        log("started")
+        pairingFileInfo = "等待配对…"
+        log("已启动")
         requestNotifications()
 
         guard publish(session) else {
@@ -99,7 +99,7 @@ final class OnDevicePairing: ObservableObject {
         beginBackground()
         deadline = Timer.scheduledTimer(withTimeInterval: Self.timeout, repeats: false) { _ in
             Task { @MainActor in
-                OnDevicePairing.shared.cancel(reason: "Pairing timed out. Try again when you are ready to pair from Settings.")
+                OnDevicePairing.shared.cancel(reason: "配对超时。请准备好后再从设置里重新配对。")
             }
         }
 
@@ -132,8 +132,8 @@ final class OnDevicePairing: ObservableObject {
         deadline?.invalidate()
         deadline = nil
         phase = reason.map(Phase.failed) ?? .idle
-        pairingFileInfo = reason ?? "Not paired"
-        log(reason == nil ? "cancelled" : "stopped")
+        pairingFileInfo = reason ?? "未配对"
+        log(reason == nil ? "已取消" : "已停止")
         endBackground(success: false)
     }
 
@@ -145,14 +145,14 @@ final class OnDevicePairing: ObservableObject {
     private func showPin(_ pin: String) {
         guard isActive else { return }
         phase = .pin(pin)
-        pairingFileInfo = "Enter code \(pin) in Settings"
-        log("code shown")
+        pairingFileInfo = "请在设置中输入配对码 \(pin)"
+        log("已显示配对码")
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Settings > Privacy & Security > Developer Mode")
+            task.updateTitle("配对码 \(pin)", subtitle: "设置 > 隐私与安全性 > 开发者模式")
             task.progress.completedUnitCount = 1
         }
         if UIApplication.shared.applicationState != .active {
-            notify("iBridge pairing code: \(pin)", body: "Enter this code in Settings > Privacy & Security > Developer Mode to pair with iBridge.")
+            notify("iBridge 配对码：\(pin)", body: "请在 设置 > 隐私与安全性 > 开发者模式 中输入此配对码完成配对。")
         }
     }
 
@@ -172,19 +172,19 @@ final class OnDevicePairing: ObservableObject {
                     throw NSError(domain: "iBridgePairing", code: 1)
                 }
                 let url = try savePairingFile(data)
-                phase = .paired(device: device ?? "this iPhone")
-                pairingFileInfo = "Saved \(data.count) bytes at \(url.lastPathComponent)"
-                log("paired with \(device ?? "this iPhone")")
+                phase = .paired(device: device ?? "本机 iPhone")
+                pairingFileInfo = "已保存 \(data.count) 字节：\(url.lastPathComponent)"
+                log("已与本机配对：\(device ?? "本机 iPhone")")
                 endBackground(success: true)
             } catch {
-                fail("Pairing finished, but the pairing file could not be saved.")
+                fail("配对完成，但配对文件保存失败。")
             }
         case 2:
             phase = .idle
-            pairingFileInfo = "Not paired"
+            pairingFileInfo = "未配对"
             endBackground(success: false)
         default:
-            fail(message.map { "Pairing failed: \($0)" } ?? "Pairing failed. Try again.")
+            fail(message.map { "配对失败：\($0)" } ?? "配对失败，请重试。")
         }
     }
 
@@ -195,7 +195,7 @@ final class OnDevicePairing: ObservableObject {
         stopAdvertising()
         phase = .failed(message)
         pairingFileInfo = message
-        log("failed: \(message)")
+        log("失败：\(message)")
         endBackground(success: false)
     }
 
@@ -264,10 +264,10 @@ final class OnDevicePairing: ObservableObject {
 
     private func advertisingFailed(_ error: DNSServiceErrorType) {
         guard isActive else { return }
-        log("advertising failed: \(error)")
+        log("广播失败：\(error)")
         fail(error == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
-             ? "Local Network access is required. Allow it in Settings > Apps > iBridge, then try again."
-             : "Could not announce iBridge on the local network. Check that Wi-Fi is on, then try again.")
+             ? "需要本地网络权限。请在 设置 > App > iBridge 中允许本地网络后重试。"
+             : "无法在本地网络广播 iBridge。请确认 Wi-Fi 已打开后重试。")
     }
 
     private func stopAdvertising() {
@@ -286,11 +286,11 @@ final class OnDevicePairing: ObservableObject {
     }
 
     private func beginBackground() {
-        grace = UIApplication.shared.beginBackgroundTask(withName: "iBridge pairing") { [weak self] in
+        grace = UIApplication.shared.beginBackgroundTask(withName: "iBridge 配对") { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 if self.continued == nil && self.isActive {
-                    self.cancel(reason: "iOS stopped iBridge in the background before pairing finished. Try again and pair from Settings immediately.")
+                    self.cancel(reason: "系统在配对完成前停止了后台运行。请重试，并立即从设置里完成配对。")
                 }
                 self.endGrace()
             }
@@ -319,7 +319,7 @@ final class OnDevicePairing: ObservableObject {
                 }
             }
             guard ok else {
-                log("continued-processing register refused")
+                log("后台持续任务注册被拒绝")
                 backgroundLimited = true
                 return
             }
@@ -328,14 +328,14 @@ final class OnDevicePairing: ObservableObject {
 
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier,
-            title: "Pairing with iBridge",
-            subtitle: "Settings > Privacy & Security > Developer Mode"
+            title: "正在与 iBridge 配对",
+            subtitle: "设置 > 隐私与安全性 > 开发者模式"
         )
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            log("continued-processing refused")
+            log("后台持续任务提交被拒绝")
             backgroundLimited = true
         }
     }
@@ -349,13 +349,13 @@ final class OnDevicePairing: ObservableObject {
         continued = task
         task.progress.totalUnitCount = 2
         if case .pin(let pin) = phase {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Settings > Privacy & Security > Developer Mode")
+            task.updateTitle("配对码 \(pin)", subtitle: "设置 > 隐私与安全性 > 开发者模式")
             task.progress.completedUnitCount = 1
         }
         task.expirationHandler = { [weak self] in
             Task { @MainActor in
                 self?.continued = nil
-                self?.cancel(reason: "iOS stopped the pairing in the background. Try again.")
+                self?.cancel(reason: "系统在后台停止了配对。请重试。")
             }
         }
     }

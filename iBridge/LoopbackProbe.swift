@@ -4,14 +4,14 @@ import Network
 @MainActor
 final class LoopbackProbe: ObservableObject {
     @Published private(set) var isRunning = false
-    @Published private(set) var result = "Not tested"
+    @Published private(set) var result = "尚未测试"
     private var listener: NWListener?
     private var client: NWConnection?
     private let queue = DispatchQueue(label: "ib.ridge.loopback")
 
     func run(log: @escaping (String) -> Void) {
         guard !isRunning else {
-            result = "A probe is already running."
+            result = "已有测试正在运行。"
             return
         }
 
@@ -41,20 +41,20 @@ final class LoopbackProbe: ObservableObject {
                 case .ready:
                     guard let port = listener.port else {
                         Task { @MainActor in
-                            self.result = "Listener ready, but no port was reported."
+                            self.result = "监听已就绪，但未获取到端口。"
                             self.stop()
                         }
                         return
                     }
                     Task { @MainActor in
-                        self.result = "Listener ready on port \(port.rawValue). Connecting to 127.0.0.1…"
-                        log("TCP listener ready on port \(port.rawValue)")
+                        self.result = "监听已就绪，端口 \(port.rawValue)，正在连接 127.0.0.1…"
+                        log("TCP 监听已就绪，端口 \(port.rawValue)")
                         self.connectAndVerify(port: port, log: log)
                     }
                 case .failed(let error):
                     Task { @MainActor in
-                        self.result = "Listener failed: \(error.localizedDescription)"
-                        log("Listener failed: \(error.localizedDescription)")
+                        self.result = "监听失败：\(error.localizedDescription)"
+                        log("监听失败：\(error.localizedDescription)")
                         self.stop()
                     }
                 default:
@@ -63,11 +63,11 @@ final class LoopbackProbe: ObservableObject {
             }
             isRunning = true
             listener.start(queue: queue)
-            log("Starting app-local TCP listener")
+            log("正在启动 App 内 TCP 监听")
         } catch {
             isRunning = false
-            result = "Could not create listener: \(error.localizedDescription)"
-            log("Could not create listener: \(error.localizedDescription)")
+            result = "无法创建监听：\(error.localizedDescription)"
+            log("无法创建监听：\(error.localizedDescription)")
         }
     }
 
@@ -86,8 +86,8 @@ final class LoopbackProbe: ObservableObject {
                 connection.send(content: payload, completion: .contentProcessed { error in
                     if let error {
                         Task { @MainActor in
-                            self.result = "Send failed: \(error.localizedDescription)"
-                            log("Loopback send failed: \(error.localizedDescription)")
+                            self.result = "发送失败：\(error.localizedDescription)"
+                            log("回环发送失败：\(error.localizedDescription)")
                             self.stop()
                         }
                         return
@@ -95,14 +95,14 @@ final class LoopbackProbe: ObservableObject {
                     connection.receive(minimumIncompleteLength: payload.count, maximumLength: 256) { data, _, _, error in
                         Task { @MainActor in
                             if let error {
-                                self.result = "Receive failed: \(error.localizedDescription)"
-                                log("Loopback receive failed: \(error.localizedDescription)")
+                                self.result = "接收失败：\(error.localizedDescription)"
+                                log("回环接收失败：\(error.localizedDescription)")
                             } else if data == payload {
-                                self.result = "PASS — this app connected to its own local TCP service."
-                                log("PASS — loopback payload echoed correctly")
+                                self.result = "通过：App 已成功连接自己的本地 TCP 服务。"
+                                log("通过：回环数据回显正确")
                             } else {
-                                self.result = "Connected, but response did not match."
-                                log("Loopback response mismatch")
+                                self.result = "已连接，但返回数据不匹配。"
+                                log("回环返回数据不匹配")
                             }
                             self.stop()
                         }
@@ -110,8 +110,8 @@ final class LoopbackProbe: ObservableObject {
                 })
             case .failed(let error):
                 Task { @MainActor in
-                    self.result = "Client failed: \(error.localizedDescription)"
-                    log("Loopback client failed: \(error.localizedDescription)")
+                    self.result = "连接失败：\(error.localizedDescription)"
+                    log("回环连接失败：\(error.localizedDescription)")
                     self.stop()
                 }
             default:

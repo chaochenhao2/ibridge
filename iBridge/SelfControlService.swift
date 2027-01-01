@@ -6,9 +6,9 @@ final class SelfControlService: ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var isPaired = false
     @Published private(set) var isBusy = false
-    @Published private(set) var statusText = "Not paired"
+    @Published private(set) var statusText = "未配对"
     @Published private(set) var pairingCode = ""
-    @Published private(set) var lastResponse = "No commands yet"
+    @Published private(set) var lastResponse = "尚未执行命令"
     @Published var commandText = ""
 
     var onLog: ((String) -> Void)?
@@ -31,8 +31,8 @@ final class SelfControlService: ObservableObject {
         isActive = true
         isPaired = false
         isBusy = false
-        statusText = "Starting listener…"
-        lastResponse = "Waiting for pairing…"
+        statusText = "正在启动监听…"
+        lastResponse = "等待配对…"
 
         do {
             let listener = try NWListener(using: .tcp, on: .any)
@@ -50,14 +50,14 @@ final class SelfControlService: ObservableObject {
                     switch newState {
                     case .ready:
                         guard let port = self.listener?.port?.rawValue else {
-                            self.fail("Listener ready, but no port was reported.")
+                            self.fail("监听已就绪，但未获取到端口。")
                             return
                         }
-                        self.statusText = "Listening on port \(port), pairing…"
-                        self.onLog?("Self-pairing listener ready on port \(port)")
+                        self.statusText = "正在监听端口 \(port)，等待配对…"
+                        self.onLog?("应用内自配对监听已就绪，端口 \(port)")
                         self.connectClient(port: port)
                     case .failed(let error):
-                        self.fail("Listener failed: \(error.localizedDescription)")
+                        self.fail("监听失败：\(error.localizedDescription)")
                     default:
                         break
                     }
@@ -65,9 +65,9 @@ final class SelfControlService: ObservableObject {
             }
 
             listener.start(queue: queue)
-            onLog?("Starting app-local self-pairing listener")
+            onLog?("正在启动应用内自配对监听")
         } catch {
-            fail("Could not create listener: \(error.localizedDescription)")
+            fail("无法创建监听：\(error.localizedDescription)")
         }
     }
 
@@ -78,21 +78,21 @@ final class SelfControlService: ObservableObject {
     func sendCommand(_ raw: String? = nil) {
         let text = (raw ?? commandText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard isPaired, let connection = clientConnection else {
-            onLog?("Self-control: not paired")
+            onLog?("应用内控制：尚未配对")
             return
         }
         guard !text.isEmpty, !isBusy else { return }
 
         isBusy = true
-        lastResponse = "Waiting for response…"
-        onLog?("Self-control command: \(text)")
+        lastResponse = "等待响应…"
+        onLog?("应用内控制命令：\(text)")
 
         sendLine(text, on: connection) { [weak self] error in
             guard let self else { return }
             if let error {
                 self.isBusy = false
-                self.lastResponse = "Send failed: \(error.localizedDescription)"
-                self.onLog?("Self-control send failed: \(error.localizedDescription)")
+                self.lastResponse = "发送失败：\(error.localizedDescription)"
+                self.onLog?("应用内控制发送失败：\(error.localizedDescription)")
                 return
             }
             self.receiveLine(from: connection) { [weak self] result in
@@ -101,10 +101,10 @@ final class SelfControlService: ObservableObject {
                 switch result {
                 case .success(let line):
                     self.lastResponse = line
-                    self.onLog?("Self-control response: \(line)")
+                    self.onLog?("应用内控制返回：\(line)")
                 case .failure(let error):
-                    self.lastResponse = "Receive failed: \(error.localizedDescription)"
-                    self.onLog?("Self-control receive failed: \(error.localizedDescription)")
+                    self.lastResponse = "接收失败：\(error.localizedDescription)"
+                    self.onLog?("应用内控制接收失败：\(error.localizedDescription)")
                 }
             }
         }
@@ -116,7 +116,7 @@ final class SelfControlService: ObservableObject {
 
     private func connectClient(port: UInt16) {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            fail("Invalid listener port.")
+            fail("无效的监听端口。")
             return
         }
 
@@ -130,7 +130,7 @@ final class SelfControlService: ObservableObject {
                 case .ready:
                     self.performHandshake(on: connection)
                 case .failed(let error):
-                    self.fail("Client failed: \(error.localizedDescription)")
+                    self.fail("客户端失败：\(error.localizedDescription)")
                 default:
                     break
                 }
@@ -143,7 +143,7 @@ final class SelfControlService: ObservableObject {
         sendLine("PAIR \(expectedCode)", on: connection) { [weak self] error in
             guard let self else { return }
             if let error {
-                self.fail("Pairing send failed: \(error.localizedDescription)")
+                self.fail("配对发送失败：\(error.localizedDescription)")
                 return
             }
             self.receiveLine(from: connection) { [weak self] result in
@@ -151,17 +151,17 @@ final class SelfControlService: ObservableObject {
                 guard self.isActive else { return }
                 switch result {
                 case .failure(let error):
-                    self.fail("Pairing receive failed: \(error.localizedDescription)")
+                    self.fail("配对接收失败：\(error.localizedDescription)")
                 case .success(let line):
                     if line.hasPrefix("PAIRED ") {
                         let session = String(line.dropFirst("PAIRED ".count))
                         self.isPaired = true
-                        self.statusText = "Paired (session \(session))"
-                        self.lastResponse = "Paired: session \(session)"
+                        self.statusText = "已配对（会话 \(session)）"
+                        self.lastResponse = "已配对：会话 \(session)"
                         self.pairingCode = ""
-                        self.onLog?("Self-pairing complete (session \(session))")
+                        self.onLog?("应用内自配对完成（会话 \(session)）")
                     } else {
-                        self.fail("Pairing rejected: \(line)")
+                        self.fail("配对被拒绝：\(line)")
                     }
                 }
             }
@@ -178,7 +178,7 @@ final class SelfControlService: ObservableObject {
                 case .ready:
                     self.receiveServerLine(from: connection)
                 case .failed(let error):
-                    self.onLog?("Self-control server failed: \(error.localizedDescription)")
+                    self.onLog?("应用内控制服务失败：\(error.localizedDescription)")
                     if self.serverConnection === connection {
                         self.serverConnection = nil
                     }
@@ -217,43 +217,43 @@ final class SelfControlService: ObservableObject {
 
         if command == "PAIR" {
             guard argument == expectedCode else {
-                sendLine("ERR invalid pairing code", on: connection) { _ in }
-                onLog?("Self-pairing rejected: invalid code")
+                sendLine("错误：配对码无效", on: connection) { _ in }
+                onLog?("应用内自配对被拒绝：配对码无效")
                 return
             }
             let session = String(UUID().uuidString.prefix(8))
             serverSession = session
             sendLine("PAIRED \(session)", on: connection) { _ in }
-            onLog?("Self-pairing accepted (session \(session))")
+            onLog?("应用内自配对已接受（会话 \(session)）")
             return
         }
 
         guard serverSession != nil else {
-            sendLine("ERR not paired", on: connection) { _ in }
+            sendLine("错误：尚未配对", on: connection) { _ in }
             return
         }
 
         switch command {
         case "PING":
-            sendLine("PONG", on: connection) { _ in }
+            sendLine("PONG（连通正常）", on: connection) { _ in }
         case "STATUS":
             let device = DeviceInfo.current
-            let response = "STATUS paired=true session=\(serverSession ?? "-") device=\(device.model) os=\(device.systemName) \(device.systemVersion)"
+            let response = "状态：已配对；会话=\(serverSession ?? "-")；设备=\(device.model)；系统=\(device.systemName) \(device.systemVersion)"
             sendLine(response, on: connection) { _ in }
         case "ECHO":
-            sendLine("ECHO \(argument)", on: connection) { _ in }
+            sendLine("回显：\(argument)", on: connection) { _ in }
         case "ACTION":
-            let result = onAction?(argument) ?? "no action handler"
-            sendLine("OK \(result)", on: connection) { _ in }
+            let result = onAction?(argument) ?? "没有动作处理器"
+            sendLine("完成：\(result)", on: connection) { _ in }
         default:
-            sendLine("ERR unknown command \(command)", on: connection) { _ in }
+            sendLine("错误：未知命令 \(command)", on: connection) { _ in }
         }
     }
 
     private func fail(_ message: String) {
         guard isActive else { return }
-        onLog?("Self-pairing failed: \(message)")
-        stop(keepStatus: "Failed: \(message)")
+        onLog?("应用内自配对失败：\(message)")
+        stop(keepStatus: "失败：\(message)")
     }
 
     private func stop(keepStatus: String?) {
@@ -269,7 +269,7 @@ final class SelfControlService: ObservableObject {
         isPaired = false
         isBusy = false
         pairingCode = ""
-        statusText = keepStatus ?? "Not paired"
+        statusText = keepStatus ?? "未配对"
     }
 
     private func sendLine(_ line: String, on connection: NWConnection, completion: @escaping (Error?) -> Void) {
