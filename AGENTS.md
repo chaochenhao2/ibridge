@@ -32,6 +32,7 @@ See `README.md` for scope and limitations.
 - App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record; remote control still needs a loopback VPN + developer services, so keep capability audit honest.
 - Rust static lib: CI runs `cargo build --release --target <aarch64-apple-ios|x86_64-apple-ios>` and copies `libib_rppairing.a` to `build/ios-arm64/lib` or `build/ios-sim/lib`; pbxproj links it only for matching SDK. Rust crate must stay type-checkable with `cargo check --manifest-path rppairing/Cargo.toml`.
 - On-device pairing Info.plist keys: `BGTaskSchedulerPermittedIdentifiers` (`$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*`), `NSBonjourServices`, `NSLocalNetworkUsageDescription`.
+- Pairing file persists at `Application Support/iBridge/rppairing.plist`; `OnDevicePairing.init` reloads it on launch (device name in `UserDefaults` key `ibridge.pairedDeviceName`). Uninstalling the app deletes the container and the pairing file.
 - CI builds unsigned device app (`-configuration Release -sdk iphoneos`), verifies plist with python3/plistlib, uploads zip artifact.
 - `device` job has `needs: simulator` because only one macOS runner is available; running both in parallel makes the device job queue and get cancelled after 15 minutes.
 - Workflow uses macOS runner; cannot test on device locally. Push to `main` triggers CI.

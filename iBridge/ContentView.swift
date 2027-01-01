@@ -127,6 +127,11 @@ struct ContentView: View {
                         }
                     }
                     infoRow("配对文件", pairing.pairingFileInfo)
+                    if pairing.isPaired {
+                        Button("清除已保存的配对文件", role: .destructive) {
+                            pairing.clearSavedPairing()
+                        }
+                    }
                     if pairing.backgroundLimited {
                         Text("系统限制了后台运行时间。如果配对中断，请重新打开 iBridge 并立即从设置里完成配对。")
                             .font(.caption2)

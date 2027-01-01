@@ -70,7 +70,43 @@ final class OnDevicePairing: ObservableObject {
     private var grace: UIBackgroundTaskIdentifier = .invalid
     private var deadline: Timer?
 
-    private init() {}
+    private static let deviceNameKey = "ibridge.pairedDeviceName"
+
+    private init() {
+        loadSavedPairing()
+    }
+
+    private var pairingFolderURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("iBridge", isDirectory: true)
+    }
+
+    private var pairingFileURL: URL {
+        pairingFolderURL.appendingPathComponent("rppairing.plist")
+    }
+
+    private func loadSavedPairing() {
+        let url = pairingFileURL
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber else {
+            phase = .idle
+            pairingFileInfo = "未配对"
+            return
+        }
+        let savedDevice = UserDefaults.standard.string(forKey: Self.deviceNameKey) ?? "本机 iPhone"
+        phase = .paired(device: savedDevice)
+        pairingFileInfo = "已保存 \(size.intValue) 字节：\(url.lastPathComponent)"
+    }
+
+    func clearSavedPairing() {
+        guard !isActive else { return }
+        try? FileManager.default.removeItem(at: pairingFileURL)
+        UserDefaults.standard.removeObject(forKey: Self.deviceNameKey)
+        phase = .idle
+        pairingFileInfo = "未配对"
+        log("已清除保存的配对文件")
+    }
 
     private func log(_ message: String) {
         onLog?("配对：\(message)")
@@ -176,10 +212,11 @@ final class OnDevicePairing: ObservableObject {
                 guard let data else {
                     throw NSError(domain: "iBridgePairing", code: 1)
                 }
-                let url = try savePairingFile(data)
-                phase = .paired(device: device ?? "本机 iPhone")
+                let deviceName = device ?? "本机 iPhone"
+                let url = try savePairingFile(data, deviceName: deviceName)
+                phase = .paired(device: deviceName)
                 pairingFileInfo = "已保存 \(data.count) 字节：\(url.lastPathComponent)"
-                log("已与本机配对：\(device ?? "本机 iPhone")")
+                log("已与本机配对：\(deviceName)")
                 endBackground(success: true)
             } catch {
                 fail("配对完成，但配对文件保存失败。")
@@ -204,17 +241,12 @@ final class OnDevicePairing: ObservableObject {
         endBackground(success: false)
     }
 
-    private func savePairingFile(_ data: Data) throws -> URL {
-        let base = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let folder = base.appendingPathComponent("iBridge", isDirectory: true)
+    private func savePairingFile(_ data: Data, deviceName: String) throws -> URL {
+        let folder = pairingFolderURL
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("rppairing.plist")
+        let url = pairingFileURL
         try data.write(to: url, options: [.atomic])
+        UserDefaults.standard.set(deviceName, forKey: Self.deviceNameKey)
         return url
     }
 
