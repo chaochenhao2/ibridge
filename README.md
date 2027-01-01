@@ -1,4 +1,4 @@
-# iBridge 0.9 — iPhone Self-Connection Probe
+# iBridge 0.10 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -22,6 +22,9 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
   unsigned IPA on-device, then installs it over the same RSD tunnel
 - **Touch/input control (HID)**: tap, swipe, type text, rotate, read/write device
   clipboard, list processes and kill by PID; AFC file upload from Files
+- **Location simulation**: set/clear GPS coordinates via DVT location simulation
+- **Sysdiagnose + backup/restore**: capture sysdiagnose, mobilebackup2 backup to
+  Application Support and restore from it
 - Capability report with explicit limitations
 - In-app event log
 

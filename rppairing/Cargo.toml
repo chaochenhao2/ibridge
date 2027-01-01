@@ -28,6 +28,9 @@ idevice = { version = "=0.1.68", default-features = false, features = [
   "core_device_proxy",
   "syslog_relay",
   "display_stream",
+  "dvt",
+  "location_simulation",
+  "mobilebackup2",
 ] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "time"] }
 serde_json = "1"
@@ -44,6 +47,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 isideload = { version = "1.0.3", default-features = false, features = ["fs-storage", "install", "tokio-mt"] }
 rootcause = "0.13"
 serde = { version = "1", features = ["derive"] }
+futures-util = "0.3"
 
 [profile.release]
 opt-level = "s"

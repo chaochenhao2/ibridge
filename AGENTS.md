@@ -30,7 +30,8 @@ See `README.md` for scope and limitations.
 - Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
   in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
   `UIApplicationSceneManifest` must exist.
-- ContentView shows Screen/Native resolution rows and version `0.9` to verify the installed build.
+- ContentView shows Screen/Native resolution rows and version `0.10` to verify the installed build.
+- Location simulation uses `dvt::remote_server::RemoteServerClient` + `LocationSimulationClient`; sysdiagnose uses `DiagnostisServiceClient::capture_sysdiagnose`; backup/restore uses `MobileBackup2Client::backup_from_path` / `restore_from_path` with `FsBackupDelegate`.
 - HID/input control (requires `display_stream` idevice feature): `UniversalHidServiceClient` tap/drag, `IndigoHidClient` keyboard text (ASCII HID map), `PasteboardServiceClient` clipboard, `OrientationServiceClient` rotate, `AppServiceClient` process list/kill, AFC upload.
 - Apple ID signing (`rppairing/src/sign.rs`): isideload 1.0.3 (`fs-storage`,`install`,`tokio-mt`) logs in, bridges 2FA via `IbTwoFactorCallback` to Swift alert (`TwoFactorBridge` + `ibTwoFactorCallback`), signs IPA via `sign_app`, then calls `device::install_local_app`. Requires device UDID from `refreshInfo`.
 - Computer mode device actions (Rust `device.rs` FFI): info, list apps, launch app (`AppServiceClient`), uninstall app (`InstallationProxyClient`), screenshot, syslog (`SyslogRelayClient`), AFC list/read/write, install signed IPA (unzip → `/PublicStaging/<App>.app` → installation_proxy `PackageType=Developer`), power restart/shutdown.

@@ -54,6 +54,12 @@ int32_t ib_device_clipboard_set(const char *text, char **error);
 int32_t ib_device_rotate(const char *direction, char **out_json, char **error);
 int32_t ib_device_processes(char **out_json, char **error);
 int32_t ib_device_kill_process(int32_t pid, char **error);
+int32_t ib_device_set_location(double latitude, double longitude, char **error);
+int32_t ib_device_clear_location(char **error);
+int32_t ib_device_sysdiagnose(uint8_t **out_data, size_t *out_len,
+                              char **out_name, char **error);
+int32_t ib_device_backup(const char *backup_root, const char *udid, char **error);
+int32_t ib_device_restore(const char *backup_root, const char *udid, char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */

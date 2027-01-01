@@ -15,10 +15,15 @@ use idevice::remote_pairing::{
 };
 use idevice::afc::opcode::AfcFopenMode;
 use idevice::afc::AfcClient;
+use futures_util::StreamExt;
 use idevice::core_device::{
-    AppServiceClient, ButtonState, IndigoHidClient, OrientationServiceClient,
-    PasteboardServiceClient, RotationDirection, UniversalHidServiceClient,
+    AppServiceClient, ButtonState, DiagnostisServiceClient, IndigoHidClient,
+    OrientationServiceClient, PasteboardServiceClient, RotationDirection,
+    UniversalHidServiceClient,
 };
+use idevice::dvt::location_simulation::LocationSimulationClient;
+use idevice::dvt::remote_server::RemoteServerClient;
+use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
@@ -1120,6 +1125,188 @@ pub extern "C" fn ib_device_kill_process(pid: i32, error: *mut *mut c_char) -> i
             .send_signal(pid as u32, 9)
             .await
             .map_err(|e| format!("结束进程失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_set_location(
+    latitude: f64,
+    longitude: f64,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut location = LocationSimulationClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开定位模拟通道失败：{e}"))?;
+        location
+            .set(latitude, longitude)
+            .await
+            .map_err(|e| format!("设置模拟定位失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_clear_location(error: *mut *mut c_char) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut location = LocationSimulationClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开定位模拟通道失败：{e}"))?;
+        location
+            .clear()
+            .await
+            .map_err(|e| format!("清除模拟定位失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_sysdiagnose(
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    out_name: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<DiagnostisServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接诊断服务失败：{e}"))?;
+        let mut response = service
+            .capture_sysdiagnose(false)
+            .await
+            .map_err(|e| format!("启动系统诊断失败：{e}"))?;
+        let filename = response.preferred_filename.clone();
+        let mut bytes = Vec::with_capacity(response.expected_length);
+        while let Some(chunk) = response.stream.next().await {
+            let chunk = chunk.map_err(|e| format!("读取诊断数据失败：{e}"))?;
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((session, (bytes, filename)))
+    }));
+    match result {
+        Ok((bytes, filename)) => {
+            let boxed = bytes.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            string_out(out_name, filename);
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_backup(
+    backup_root: *const c_char,
+    udid: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let root = crate::req_str(backup_root).unwrap_or("").trim().to_string();
+    let udid = crate::req_str(udid).unwrap_or("").trim().to_string();
+    if root.is_empty() {
+        error_out(error, "备份目录为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<MobileBackup2Client>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 mobilebackup2 失败：{e}"))?;
+        let source = if udid.is_empty() { None } else { Some(udid.as_str()) };
+        client
+            .backup_from_path(
+                std::path::Path::new(&root),
+                source,
+                None,
+                &FsBackupDelegate,
+            )
+            .await
+            .map_err(|e| format!("备份失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_restore(
+    backup_root: *const c_char,
+    udid: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let root = crate::req_str(backup_root).unwrap_or("").trim().to_string();
+    let udid = crate::req_str(udid).unwrap_or("").trim().to_string();
+    if root.is_empty() {
+        error_out(error, "备份目录为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<MobileBackup2Client>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 mobilebackup2 失败：{e}"))?;
+        let source = if udid.is_empty() { None } else { Some(udid.as_str()) };
+        client
+            .restore_from_path(
+                std::path::Path::new(&root),
+                source,
+                None,
+                &FsBackupDelegate,
+            )
+            .await
+            .map_err(|e| format!("恢复失败：{e}"))?;
         Ok((session, ()))
     }));
     match result {

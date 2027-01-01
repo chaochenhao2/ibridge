@@ -76,6 +76,10 @@ final class DeviceControl: ObservableObject {
     @Published var clipboardText = ""
     @Published var processPID = ""
     @Published private(set) var processesText = ""
+    @Published var latitude = "39.9042"
+    @Published var longitude = "116.4074"
+    @Published private(set) var sysdiagnoseURL: URL?
+    @Published private(set) var backupInfo = ""
     @Published var filePath = "/"
     @Published private(set) var filesText = ""
     @Published private(set) var filePreview = ""
@@ -902,6 +906,142 @@ final class DeviceControl: ObservableObject {
             Task { @MainActor in
                 DeviceControl.shared.finishSimple(status: status, label: "上传文件到 \(target)", detail: nil, error: finalError)
             }
+        }
+    }
+
+    func setLocation() {
+        guard deviceConnected, !busy else { return }
+        guard let lat = Double(latitude.trimmingCharacters(in: .whitespaces)),
+              let lon = Double(longitude.trimmingCharacters(in: .whitespaces)) else {
+            lastMessage = "请输入有效经纬度"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_set_location(lat, lon, &failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "设置模拟定位", detail: "\(lat),\(lon)", error: errorText)
+            }
+        }
+    }
+
+    func clearLocation() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_clear_location(&failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "清除模拟定位", detail: nil, error: errorText)
+            }
+        }
+    }
+
+    func captureSysdiagnose() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在采集系统诊断，可能需要几分钟…"
+        log("开始采集系统诊断")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var name: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_sysdiagnose(&bytes, &length, &name, &failure)
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let filename = Self.takeText(name)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSysdiagnose(status: status, data: data, filename: filename, error: errorText)
+            }
+        }
+    }
+
+    private func finishSysdiagnose(status: Int32, data: Data?, filename: String?, error: String?) {
+        busy = false
+        guard status == 0, let data else {
+            lastMessage = error ?? "采集系统诊断失败"
+            log(lastMessage)
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename ?? "sysdiagnose.tar.gz")
+        do {
+            try data.write(to: url, options: [.atomic])
+            sysdiagnoseURL = url
+            lastMessage = "系统诊断已保存（\(data.count) 字节）"
+            log(lastMessage)
+        } catch {
+            lastMessage = "保存系统诊断失败：\(error.localizedDescription)"
+            log(lastMessage)
+        }
+    }
+
+    private var backupRoot: String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("iBridge/backups", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    func backupDevice() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在备份设备，可能需要较长时间…"
+        log("开始备份设备")
+        let root = backupRoot
+        let udid = deviceUDID
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = root.withCString { rootPtr in
+                udid.withCString { udidPtr in
+                    ib_device_backup(rootPtr, udidPtr, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishBackup(status: status, label: "备份设备", error: errorText)
+            }
+        }
+    }
+
+    func restoreDevice() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在从备份恢复，可能需要较长时间…"
+        log("开始从备份恢复")
+        let root = backupRoot
+        let udid = deviceUDID
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = root.withCString { rootPtr in
+                udid.withCString { udidPtr in
+                    ib_device_restore(rootPtr, udidPtr, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishBackup(status: status, label: "恢复备份", error: errorText)
+            }
+        }
+    }
+
+    private func finishBackup(status: Int32, label: String, error: String?) {
+        busy = false
+        if status == 0 {
+            backupInfo = "\(label)完成：\(backupRoot)"
+            lastMessage = "\(label)完成"
+            log(lastMessage)
+        } else {
+            lastMessage = error ?? "\(label)失败"
+            log(lastMessage)
         }
     }
 

@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var powerAction: String?
     @State private var showIPAImporter = false
     @State private var importerMode: IPAImportMode = .signed
+    @State private var showRestoreConfirm = false
     private let device = DeviceInfo.current
 
     var body: some View {
@@ -209,6 +210,12 @@ struct ContentView: View {
                         Button("读取应用列表") { deviceControl.listApps() }
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
                         Button("读取系统日志") { deviceControl.readSyslog() }
+                        Button("采集系统诊断") { deviceControl.captureSysdiagnose() }
+                        if let url = deviceControl.sysdiagnoseURL {
+                            ShareLink(item: url) {
+                                Label("分享系统诊断文件", systemImage: "square.and.arrow.up")
+                            }
+                        }
                         Button("安装已签名 IPA") {
                             importerMode = .signed
                             showIPAImporter = true
@@ -341,6 +348,41 @@ struct ContentView: View {
                             .buttonStyle(.bordered)
                             .font(.caption)
                         }
+                        DisclosureGroup("模拟定位") {
+                            HStack {
+                                TextField("纬度", text: $deviceControl.latitude)
+                                    .keyboardType(.numbersAndPunctuation)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("经度", text: $deviceControl.longitude)
+                                    .keyboardType(.numbersAndPunctuation)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            .font(.system(.caption, design: .monospaced))
+                            HStack {
+                                Button("设置定位") { deviceControl.setLocation() }
+                                Button("清除定位") { deviceControl.clearLocation() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                        }
+                        DisclosureGroup("备份与恢复") {
+                            HStack {
+                                Button("备份设备到本 App") { deviceControl.backupDevice() }
+                                Button("从备份恢复", role: .destructive) {
+                                    showRestoreConfirm = true
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.backupInfo.isEmpty {
+                                Text(deviceControl.backupInfo)
+                                    .font(.caption2)
+                                    .textSelection(.enabled)
+                            }
+                            Text("备份保存在 App 的 Application Support/iBridge/backups，恢复会覆盖设备数据。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         DisclosureGroup("进程管理") {
                             TextField("PID", text: $deviceControl.processPID)
                                 .keyboardType(.numberPad)
@@ -442,7 +484,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.9").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.10").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -484,6 +526,18 @@ struct ContentView: View {
             } else if case .failure(let error) = result {
                 logs.add("选择 IPA 失败：\(error.localizedDescription)")
             }
+        }
+        .confirmationDialog(
+            "确认从备份恢复？",
+            isPresented: $showRestoreConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("确认恢复备份", role: .destructive) {
+                deviceControl.restoreDevice()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("恢复会覆盖设备上的数据，期间请勿断开连接。")
         }
         .alert("Apple ID 双重认证", isPresented: $deviceControl.showTwoFactor) {
             TextField("6 位验证码", text: $deviceControl.twoFactorCode)

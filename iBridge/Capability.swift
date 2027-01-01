@@ -33,6 +33,6 @@ struct Capability: Identifiable {
         .init(name: "静默安装任意 IPA", detail: "普通 App 没有公开接口可静默安装任意应用。", status: .unavailable),
         .init(name: "全局触摸注入", detail: "没有公开接口可向主屏幕或其他 App 注入触摸。", status: .unavailable),
         .init(name: "读取全系统日志", detail: "App 无法随意读取完整设备控制台日志。", status: .unavailable),
-        .init(name: "开发者服务", detail: "需要独立建立通道，不能默认认为可达。", status: .unavailable)
+        .init(name: "开发者服务", detail: "配对后可访问 HID、DVT 定位、诊断、备份恢复等开发者服务。", status: .available)
     ]
 }
