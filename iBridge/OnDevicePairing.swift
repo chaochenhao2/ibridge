@@ -43,6 +43,11 @@ final class OnDevicePairing: ObservableObject {
         }
     }
 
+    var isPaired: Bool {
+        if case .paired = phase { return true }
+        return false
+    }
+
     var statusText: String {
         switch phase {
         case .idle:
