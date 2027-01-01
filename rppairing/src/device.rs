@@ -21,6 +21,10 @@ use idevice::core_device::{
     OrientationServiceClient, PasteboardServiceClient, RotationDirection,
     UniversalHidServiceClient,
 };
+use idevice::crashreportcopymobile::CrashReportCopyMobileClient;
+use idevice::house_arrest::HouseArrestClient;
+use idevice::misagent::MisagentClient;
+use idevice::pcapd::PcapdClient;
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
@@ -1800,6 +1804,559 @@ pub extern "C" fn ib_device_jit_attach(
         ib_device_debug_disconnect();
     }
     status
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_crash_list(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<CrashReportCopyMobileClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接崩溃日志服务失败：{e}"))?;
+        let mut names = client
+            .ls(None)
+            .await
+            .map_err(|e| format!("读取崩溃日志列表失败：{e}"))?;
+        names.sort();
+        names.reverse();
+        let mut entries = Vec::new();
+        for name in names {
+            let full = format!("/{name}");
+            let (size, kind) = match client.afc_client.get_file_info_raw(full).await {
+                Ok(info) => (
+                    info.get("st_size").cloned().unwrap_or_default(),
+                    info.get("st_ifmt").cloned().unwrap_or_default(),
+                ),
+                Err(_) => (String::new(), String::new()),
+            };
+            entries.push(json!({"name": name, "size": size, "type": kind}));
+        }
+        Ok((session, Value::Array(entries)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_crash_read(
+    name: *const c_char,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let name = crate::req_str(name)
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if name.is_empty() {
+        error_out(error, "崩溃日志文件名为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<CrashReportCopyMobileClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接崩溃日志服务失败：{e}"))?;
+        let data = client
+            .pull(name)
+            .await
+            .map_err(|e| format!("读取崩溃日志失败：{e}"))?;
+        Ok((session, data))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_crash_delete(
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let name = crate::req_str(name)
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if name.is_empty() {
+        error_out(error, "崩溃日志文件名为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<CrashReportCopyMobileClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接崩溃日志服务失败：{e}"))?;
+        client
+            .remove(name)
+            .await
+            .map_err(|e| format!("删除崩溃日志失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn profile_field(data: &[u8], key: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(data);
+    let marker = format!("<key>{key}</key>");
+    let idx = text.find(&marker)?;
+    let rest = &text[idx + marker.len()..];
+    let start = rest.find("<string>")? + "<string>".len();
+    let rest = &rest[start..];
+    let end = rest.find("</string>")?;
+    Some(rest[..end].trim().to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_profiles_list(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<MisagentClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 misagent 失败：{e}"))?;
+        let profiles = client
+            .copy_all()
+            .await
+            .map_err(|e| format!("读取描述文件失败：{e}"))?;
+        let mut entries = Vec::new();
+        for (index, data) in profiles.iter().enumerate() {
+            let uuid = profile_field(data, "UUID").unwrap_or_default();
+            let name = profile_field(data, "Name").unwrap_or_default();
+            let team = profile_field(data, "TeamIdentifier").unwrap_or_default();
+            entries.push(json!({
+                "index": index,
+                "size": data.len(),
+                "uuid": uuid,
+                "name": name,
+                "team": team,
+            }));
+        }
+        Ok((session, Value::Array(entries)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_profile_install(
+    data: *const u8,
+    data_len: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    if data.is_null() || data_len == 0 {
+        error_out(error, "描述文件数据为空");
+        return 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<MisagentClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 misagent 失败：{e}"))?;
+        client
+            .install(bytes)
+            .await
+            .map_err(|e| format!("安装描述文件失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_profile_remove(
+    uuid: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let uuid = crate::req_str(uuid).unwrap_or("").trim().to_string();
+    if uuid.is_empty() {
+        error_out(error, "描述文件 UUID 为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<MisagentClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 misagent 失败：{e}"))?;
+        client
+            .remove(&uuid)
+            .await
+            .map_err(|e| format!("移除描述文件失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn normalize_container_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return "/".to_string();
+    }
+    if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_container_list(
+    bundle_id: *const c_char,
+    path: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let path = normalize_container_path(crate::req_str(path).unwrap_or("/"));
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<HouseArrestClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 house_arrest 失败：{e}"))?;
+        let mut afc = client
+            .vend_container(bundle)
+            .await
+            .map_err(|e| format!("打开应用容器失败（应用不存在或无权限）：{e}"))?;
+        let names = afc
+            .list_dir(path.clone())
+            .await
+            .map_err(|e| format!("读取容器目录失败：{e}"))?;
+        let mut entries = Vec::new();
+        for name in names {
+            if name == "." || name == ".." {
+                continue;
+            }
+            let full = if path == "/" {
+                format!("/{name}")
+            } else {
+                format!("{}/{}", path.trim_end_matches('/'), name)
+            };
+            let (size, kind) = match afc.get_file_info_raw(full).await {
+                Ok(info) => (
+                    info.get("st_size").cloned().unwrap_or_default(),
+                    info.get("st_ifmt").cloned().unwrap_or_default(),
+                ),
+                Err(_) => (String::new(), String::new()),
+            };
+            entries.push(json!({"name": name, "size": size, "type": kind}));
+        }
+        Ok((session, Value::Array(entries)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_container_read(
+    bundle_id: *const c_char,
+    path: *const c_char,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let path = normalize_container_path(crate::req_str(path).unwrap_or(""));
+    if path == "/" {
+        error_out(error, "容器文件路径为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<HouseArrestClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 house_arrest 失败：{e}"))?;
+        let mut afc = client
+            .vend_container(bundle)
+            .await
+            .map_err(|e| format!("打开应用容器失败（应用不存在或无权限）：{e}"))?;
+        let mut file = afc
+            .open(path, AfcFopenMode::RdOnly)
+            .await
+            .map_err(|e| format!("打开容器文件失败：{e}"))?;
+        let data = file
+            .read_entire()
+            .await
+            .map_err(|e| format!("读取容器文件失败：{e}"))?;
+        let _ = file.close().await;
+        Ok((session, data))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_container_write(
+    bundle_id: *const c_char,
+    path: *const c_char,
+    data: *const u8,
+    data_len: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() || data.is_null() {
+        error_out(error, "应用 Bundle ID 或数据为空");
+        return 1;
+    }
+    let path = normalize_container_path(crate::req_str(path).unwrap_or(""));
+    if path == "/" {
+        error_out(error, "容器文件路径为空");
+        return 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<HouseArrestClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 house_arrest 失败：{e}"))?;
+        let mut afc = client
+            .vend_container(bundle)
+            .await
+            .map_err(|e| format!("打开应用容器失败（应用不存在或无权限）：{e}"))?;
+        let mut file = afc
+            .open(path, AfcFopenMode::WrOnly)
+            .await
+            .map_err(|e| format!("打开容器文件写入失败：{e}"))?;
+        file.write_entire(&bytes)
+            .await
+            .map_err(|e| format!("写入容器文件失败：{e}"))?;
+        let _ = file.close().await;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_container_delete(
+    bundle_id: *const c_char,
+    path: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let bundle = crate::req_str(bundle_id).unwrap_or("").trim().to_string();
+    if bundle.is_empty() {
+        error_out(error, "应用 Bundle ID 为空");
+        return 1;
+    }
+    let path = normalize_container_path(crate::req_str(path).unwrap_or(""));
+    if path == "/" {
+        error_out(error, "容器路径为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<HouseArrestClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 house_arrest 失败：{e}"))?;
+        let mut afc = client
+            .vend_container(bundle)
+            .await
+            .map_err(|e| format!("打开应用容器失败（应用不存在或无权限）：{e}"))?;
+        afc.remove(path)
+            .await
+            .map_err(|e| format!("删除容器文件失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn write_pcap_global_header(out: &mut Vec<u8>) {
+    out.extend_from_slice(&[
+        0xa1, 0xb2, 0xc3, 0xd4, // magic number (big-endian)
+        0x00, 0x02, // version_major
+        0x00, 0x04, // version_minor
+        0x00, 0x00, 0x00, 0x00, // thiszone
+        0x00, 0x00, 0x00, 0x00, // sigfigs
+        0x00, 0x04, 0x00, 0x00, // snaplen
+        0x00, 0x00, 0x00, 0x01, // LINKTYPE_ETHERNET
+    ]);
+}
+
+fn write_pcap_record(out: &mut Vec<u8>, seconds: u32, microseconds: u32, data: &[u8]) {
+    out.extend_from_slice(&seconds.to_be_bytes());
+    out.extend_from_slice(&microseconds.to_be_bytes());
+    let len = data.len() as u32;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(data);
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_pcap_capture(
+    duration_ms: i32,
+    max_packets: i32,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(500, 60000) as u64);
+    let max_packets = max_packets.clamp(1, 5000) as usize;
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<PcapdClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 pcapd 失败（设备可能不支持抓包）：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut buffer = Vec::new();
+        write_pcap_global_header(&mut buffer);
+        let mut count = 0usize;
+        while count < max_packets {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left.min(Duration::from_millis(800)), client.next_packet())
+                .await
+            {
+                Ok(Ok(packet)) => {
+                    write_pcap_record(
+                        &mut buffer,
+                        packet.seconds,
+                        packet.microseconds,
+                        &packet.data,
+                    );
+                    count += 1;
+                }
+                _ => break,
+            }
+        }
+        if count == 0 {
+            return Err("未捕获到任何数据包".to_string());
+        }
+        Ok((session, buffer))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
 }
 
 #[no_mangle]

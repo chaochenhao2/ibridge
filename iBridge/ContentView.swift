@@ -7,6 +7,8 @@ private enum IPAImportMode {
     case afcUpload
     case ddiImage
     case ddiSignature
+    case profile
+    case containerUpload
 }
 
 struct ContentView: View {
@@ -473,6 +475,121 @@ struct ContentView: View {
                                 .frame(maxHeight: 180)
                             }
                         }
+                        DisclosureGroup("崩溃日志") {
+                            HStack {
+                                Button("刷新崩溃日志列表") { deviceControl.loadCrashLogs() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.crashListText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.crashListText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 160)
+                            }
+                            TextField("崩溃日志文件名", text: $deviceControl.crashName)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("读取") { deviceControl.readCrashLog() }
+                                Button("删除", role: .destructive) { deviceControl.deleteCrashLog() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.crashLogText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.crashLogText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                            }
+                        }
+                        DisclosureGroup("描述文件（misagent）") {
+                            Button("读取已安装描述文件") { deviceControl.loadProfiles() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.profilesText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.profilesText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 180)
+                            }
+                            Button("安装描述文件（.mobileprovision）") {
+                                importerMode = .profile
+                                showIPAImporter = true
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            TextField("描述文件 UUID", text: $deviceControl.profileUUID)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("移除描述文件", role: .destructive) { deviceControl.removeProfile() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                        }
+                        DisclosureGroup("应用容器（HouseArrest）") {
+                            Text("使用上方「应用 Bundle ID」和「文件管理（AFC）」中的路径访问该应用容器。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Button("列出容器目录") { deviceControl.listContainer() }
+                                Button("读取容器文件") { deviceControl.readContainerFile() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            HStack {
+                                Button("上传文件到容器目录") {
+                                    importerMode = .containerUpload
+                                    showIPAImporter = true
+                                }
+                                Button("删除容器路径", role: .destructive) { deviceControl.deleteContainerPath() }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if !deviceControl.containerText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.containerText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 160)
+                            }
+                            if !deviceControl.containerPreview.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.containerPreview)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 160)
+                            }
+                        }
+                        DisclosureGroup("网络抓包（pcap）") {
+                            Button("抓包 5 秒") { deviceControl.capturePcap() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.pcapInfo.isEmpty {
+                                Text(deviceControl.pcapInfo)
+                                    .font(.caption2)
+                                    .textSelection(.enabled)
+                            }
+                            if let url = deviceControl.pcapURL {
+                                ShareLink(item: url) {
+                                    Label("分享 pcap 文件", systemImage: "square.and.arrow.up")
+                                }
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -609,7 +726,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.13").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.14").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -637,7 +754,7 @@ struct ContentView: View {
         }
         .fileImporter(
             isPresented: $showIPAImporter,
-            allowedContentTypes: importerMode == .afcUpload ? [.item] : (importerMode == .ddiImage || importerMode == .ddiSignature) ? [.data] : [UTType(filenameExtension: "ipa") ?? .data]
+            allowedContentTypes: importerMode == .afcUpload || importerMode == .containerUpload ? [.item] : (importerMode == .ddiImage || importerMode == .ddiSignature || importerMode == .profile) ? [.data] : [UTType(filenameExtension: "ipa") ?? .data]
         ) { result in
             if case .success(let url) = result {
                 switch importerMode {
@@ -651,6 +768,10 @@ struct ContentView: View {
                     deviceControl.selectDDI(kind: "image", from: url)
                 case .ddiSignature:
                     deviceControl.selectDDI(kind: "signature", from: url)
+                case .profile:
+                    deviceControl.installProfile(from: url)
+                case .containerUpload:
+                    deviceControl.uploadContainerFile(from: url)
                 }
             } else if case .failure(let error) = result {
                 logs.add("选择 IPA 失败：\(error.localizedDescription)")

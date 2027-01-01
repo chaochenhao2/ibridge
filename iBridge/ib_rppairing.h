@@ -77,6 +77,21 @@ int32_t ib_device_debug_connect(char **error);
 int32_t ib_device_debug_send(const char *command, char **out_response, char **error);
 void ib_device_debug_disconnect(void);
 int32_t ib_device_jit_attach(int32_t pid, char **out_response, char **error);
+int32_t ib_device_crash_list(char **out_json, char **error);
+int32_t ib_device_crash_read(const char *name, uint8_t **out_data, size_t *out_len, char **error);
+int32_t ib_device_crash_delete(const char *name, char **error);
+int32_t ib_device_profiles_list(char **out_json, char **error);
+int32_t ib_device_profile_install(const uint8_t *data, size_t data_len, char **error);
+int32_t ib_device_profile_remove(const char *uuid, char **error);
+int32_t ib_device_container_list(const char *bundle_id, const char *path,
+                                char **out_json, char **error);
+int32_t ib_device_container_read(const char *bundle_id, const char *path,
+                                 uint8_t **out_data, size_t *out_len, char **error);
+int32_t ib_device_container_write(const char *bundle_id, const char *path,
+                                  const uint8_t *data, size_t data_len, char **error);
+int32_t ib_device_container_delete(const char *bundle_id, const char *path, char **error);
+int32_t ib_device_pcap_capture(int32_t duration_ms, int32_t max_packets,
+                               uint8_t **out_data, size_t *out_len, char **error);
 void ib_device_free_string(char *string);
 
 /* Apple ID login + signing (isideload) */

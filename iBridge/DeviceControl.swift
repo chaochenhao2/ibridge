@@ -94,6 +94,15 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var liveScreen = false
     @Published var debugCommand = ""
     @Published private(set) var debugResponse = ""
+    @Published private(set) var crashListText = ""
+    @Published var crashName = ""
+    @Published private(set) var crashLogText = ""
+    @Published private(set) var profilesText = ""
+    @Published var profileUUID = ""
+    @Published private(set) var containerText = ""
+    @Published private(set) var containerPreview = ""
+    @Published private(set) var pcapInfo = ""
+    @Published private(set) var pcapURL: URL?
     @Published private(set) var diagnosticsText = ""
     @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
@@ -1484,6 +1493,408 @@ final class DeviceControl: ObservableObject {
             debugResponse = error ?? ""
             lastMessage = error ?? "\(label)失败"
         }
+        log(lastMessage)
+    }
+
+    func loadCrashLogs() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_crash_list(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishCrashList(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishCrashList(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "读取崩溃日志列表失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.map { item -> String in
+            let name = item["name"] as? String ?? "-"
+            let type = item["type"] as? String ?? ""
+            let size = item["size"] as? String ?? ""
+            let kind = type.contains("DIR") ? "[目录]" : "[文件]"
+            return "\(kind) \(name)  \(size)"
+        }
+        crashListText = lines.isEmpty ? "没有崩溃日志" : lines.joined(separator: "\n")
+        if crashName.trimmingCharacters(in: .whitespaces).isEmpty,
+           let first = list.first(where: { (($0["type"] as? String) ?? "").contains("DIR") == false })?["name"] as? String {
+            crashName = first
+        }
+        lastMessage = "已读取崩溃日志列表（\(list.count) 项）"
+        log(lastMessage)
+    }
+
+    func readCrashLog() {
+        guard deviceConnected, !busy else { return }
+        let name = crashName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            lastMessage = "请先填写崩溃日志文件名"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = name.withCString { ib_device_crash_read($0, &bytes, &length, &failure) }
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishCrashRead(status: status, data: data, error: errorText)
+            }
+        }
+    }
+
+    private func finishCrashRead(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data else {
+            lastMessage = error ?? "读取崩溃日志失败"
+            log(lastMessage)
+            return
+        }
+        if let text = String(data: data, encoding: .utf8) {
+            crashLogText = String(text.prefix(8000))
+        } else {
+            crashLogText = "二进制内容，共 \(data.count) 字节\n" + data.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
+        }
+        lastMessage = "已读取崩溃日志（\(data.count) 字节）"
+        log(lastMessage)
+    }
+
+    func deleteCrashLog() {
+        guard deviceConnected, !busy else { return }
+        let name = crashName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            lastMessage = "请先填写崩溃日志文件名"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = name.withCString { ib_device_crash_delete($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "删除崩溃日志", detail: name, error: errorText)
+            }
+        }
+    }
+
+    func loadProfiles() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_profiles_list(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishProfiles(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishProfiles(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "读取描述文件列表失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.map { item -> String in
+            let uuid = item["uuid"] as? String ?? ""
+            let name = item["name"] as? String ?? ""
+            let size = item["size"] as? Int ?? 0
+            let team = item["team"] as? String ?? ""
+            return "UUID: \(uuid)\n名称: \(name)\n团队: \(team)  大小: \(size) 字节"
+        }
+        profilesText = lines.isEmpty ? "没有描述文件" : lines.joined(separator: "\n\n")
+        if profileUUID.trimmingCharacters(in: .whitespaces).isEmpty,
+           let first = list.first?["uuid"] as? String, !first.isEmpty {
+            profileUUID = first
+        }
+        lastMessage = "已读取描述文件列表（\(list.count) 个）"
+        log(lastMessage)
+    }
+
+    func installProfile(from url: URL) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在安装描述文件…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var failure: UnsafeMutablePointer<CChar>?
+            var status: Int32 = 1
+            var errorText: String?
+            do {
+                let data = try Data(contentsOf: url)
+                guard !data.isEmpty else {
+                    throw NSError(domain: "iBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "描述文件为空"])
+                }
+                status = data.withUnsafeBytes { raw -> Int32 in
+                    let base = raw.bindMemory(to: UInt8.self).baseAddress
+                    return ib_device_profile_install(base, data.count, &failure)
+                }
+                if status != 0 {
+                    errorText = Self.errorText(failure)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+            let finalError = errorText
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "安装描述文件", detail: url.lastPathComponent, error: finalError)
+            }
+        }
+    }
+
+    func removeProfile() {
+        guard deviceConnected, !busy else { return }
+        let uuid = profileUUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !uuid.isEmpty else {
+            lastMessage = "请先填写描述文件 UUID"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = uuid.withCString { ib_device_profile_remove($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "移除描述文件", detail: uuid, error: errorText)
+            }
+        }
+    }
+
+    func listContainer() {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        let path = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = bundle.withCString { bundlePtr in
+                path.withCString { pathPtr in
+                    ib_device_container_list(bundlePtr, pathPtr, &json, &failure)
+                }
+            }
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishContainerList(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishContainerList(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "读取容器目录失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.map { item -> String in
+            let name = item["name"] as? String ?? "-"
+            let type = item["type"] as? String ?? ""
+            let size = item["size"] as? String ?? ""
+            let kind = type.contains("DIR") ? "[目录]" : "[文件]"
+            return "\(kind) \(name)  \(size)"
+        }
+        containerText = lines.isEmpty ? "目录为空" : lines.joined(separator: "\n")
+        lastMessage = "已读取容器目录（\(list.count) 项）"
+        log(lastMessage)
+    }
+
+    func readContainerFile() {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        let path = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, path != "/" else {
+            lastMessage = "请先填写容器内文件路径"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = bundle.withCString { bundlePtr in
+                path.withCString { pathPtr in
+                    ib_device_container_read(bundlePtr, pathPtr, &bytes, &length, &failure)
+                }
+            }
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishContainerRead(status: status, data: data, error: errorText)
+            }
+        }
+    }
+
+    private func finishContainerRead(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data else {
+            lastMessage = error ?? "读取容器文件失败"
+            log(lastMessage)
+            return
+        }
+        if let text = String(data: data, encoding: .utf8) {
+            containerPreview = String(text.prefix(4000))
+        } else {
+            containerPreview = "二进制文件，共 \(data.count) 字节\n" + data.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
+        }
+        lastMessage = "已读取容器文件（\(data.count) 字节）"
+        log(lastMessage)
+    }
+
+    func uploadContainerFile(from url: URL) {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        busy = true
+        let directory = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = url.lastPathComponent
+        let clean = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let target = clean.isEmpty ? "/\(name)" : "/\(clean)/\(name)"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var failure: UnsafeMutablePointer<CChar>?
+            var status: Int32 = 1
+            var errorText: String?
+            do {
+                let data = try Data(contentsOf: url)
+                status = data.withUnsafeBytes { raw -> Int32 in
+                    let base = raw.bindMemory(to: UInt8.self).baseAddress
+                    return bundle.withCString { bundlePtr in
+                        target.withCString { pathPtr in
+                            ib_device_container_write(bundlePtr, pathPtr, base, data.count, &failure)
+                        }
+                    }
+                }
+                if status != 0 {
+                    errorText = Self.errorText(failure)
+                }
+            } catch {
+                errorText = error.localizedDescription
+            }
+            let finalError = errorText
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "写入容器文件 \(target)", detail: nil, error: finalError)
+            }
+        }
+    }
+
+    func deleteContainerPath() {
+        guard deviceConnected, !busy else { return }
+        let bundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundle.isEmpty else {
+            lastMessage = "请先填写应用 Bundle ID"
+            return
+        }
+        let path = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, path != "/" else {
+            lastMessage = "请先填写容器内路径"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = bundle.withCString { bundlePtr in
+                path.withCString { pathPtr in
+                    ib_device_container_delete(bundlePtr, pathPtr, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "删除容器路径", detail: path, error: errorText)
+            }
+        }
+    }
+
+    func capturePcap() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在抓包 5 秒…"
+        log("开始抓包 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_pcap_capture(5000, 2000, &bytes, &length, &failure)
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishPcap(status: status, data: data, error: errorText)
+            }
+        }
+    }
+
+    private func finishPcap(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data else {
+            lastMessage = error ?? "抓包失败"
+            log(lastMessage)
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ibridge-capture-\(Int(Date().timeIntervalSince1970)).pcap")
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            lastMessage = "保存 pcap 失败：\(error.localizedDescription)"
+            log(lastMessage)
+            return
+        }
+        var packets = 0
+        var offset = 24
+        while offset + 16 <= data.count {
+            let b = [UInt8](data[(offset + 8)..<(offset + 12)])
+            let inclLen = (Int(b[0]) << 24) | (Int(b[1]) << 16) | (Int(b[2]) << 8) | Int(b[3])
+            guard inclLen >= 0, offset + 16 + inclLen <= data.count else { break }
+            packets += 1
+            offset += 16 + inclLen
+        }
+        pcapURL = url
+        pcapInfo = "已捕获 \(packets) 个数据包，共 \(data.count) 字节"
+        lastMessage = pcapInfo
         log(lastMessage)
     }
 
