@@ -1,4 +1,4 @@
-# iBridge 0.4 — iPhone Self-Connection Probe
+# iBridge 0.5 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -11,6 +11,10 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
 - **On-device Remote Pairing host (iOS 27+)**: advertises
   `_remotepairing-pairable-host._tcp`, lets the iPhone pair with iBridge from
   Settings > Privacy & Security > Developer Mode, and saves the RPPairing plist
+- **Computer mode (control this iPhone)**: starts a local WireGuard loopback
+  server (`127.0.0.1:51820`) and produces `Loopback.conf`; after the WireGuard
+  app connects, iBridge opens an RPPairing → TLS-PSK → RSD tunnel and can read
+  device info, list user apps, take screenshots, and restart/shutdown the device
 - Capability report with explicit limitations
 - In-app event log
 
@@ -48,8 +52,10 @@ services; that control layer is not wired yet.
 - `LoopbackProbe.swift` — local TCP self-connection test
 - `SelfControlService.swift` — app-local pairing handshake and command channel
 - `OnDevicePairing.swift` — iOS 27+ on-device RPPairing host + Bonjour advertising
+- `DeviceControl.swift` — computer mode: loopback VPN + tunnel + device actions
 - `ib_rppairing.h` / `iBridge-Bridging-Header.h` — C interface to the Rust helper
-- `rppairing/` — Rust static library (idevice crate, MIT) for RPPairing
+- `rppairing/` — Rust static library (idevice crate, MIT) for RPPairing, loopback, RSD control
+- `rppairing/src/wireguard.rs` — adapted from SideInstaller by FrizzleM & Cyberfilo (non-commercial license, attribution); WireGuard loopback server
 - `Capability.swift` — honest capability inventory
 - `LoggerStore.swift` — in-app log store
 - `Info.plist` — hand-written app manifest (launch screen, scene manifest, orientations)

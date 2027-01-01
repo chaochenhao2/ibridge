@@ -99,6 +99,10 @@ final class OnDevicePairing: ObservableObject {
         pairingFileInfo = "已保存 \(size.intValue) 字节：\(url.lastPathComponent)"
     }
 
+    func savedPairingData() -> Data? {
+        try? Data(contentsOf: pairingFileURL)
+    }
+
     func clearSavedPairing() {
         guard !isActive else { return }
         try? FileManager.default.removeItem(at: pairingFileURL)

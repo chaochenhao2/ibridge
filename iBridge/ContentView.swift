@@ -5,6 +5,8 @@ struct ContentView: View {
     @StateObject private var probe = LoopbackProbe()
     @StateObject private var control = SelfControlService()
     @ObservedObject private var pairing = OnDevicePairing.shared
+    @ObservedObject private var deviceControl = DeviceControl.shared
+    @State private var powerAction: String?
     private let device = DeviceInfo.current
 
     var body: some View {
@@ -139,6 +141,79 @@ struct ContentView: View {
                     }
                 }
 
+                Section("电脑模式（配对后控制本机）") {
+                    infoRow("回环服务", deviceControl.loopbackText)
+                    if deviceControl.loopbackState == 0 {
+                        Button("启动回环服务") {
+                            deviceControl.startLoopback()
+                        }
+                    } else {
+                        Button("停止回环服务", role: .destructive) {
+                            deviceControl.stopLoopback()
+                        }
+                    }
+                    if let url = deviceControl.configURL {
+                        ShareLink(item: url) {
+                            Label("分享 Loopback.conf 给 WireGuard", systemImage: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button("生成 Loopback 配置") {
+                            deviceControl.prepareConfig()
+                        }
+                    }
+                    Text("步骤：1) 启动回环服务；2) 生成并分享 Loopback.conf，在 WireGuard 中导入并打开 VPN；3) 连接设备。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    infoRow("设备连接", deviceControl.deviceConnected ? "已连接" : "未连接")
+                    if !deviceControl.deviceConnected {
+                        Button("连接设备") {
+                            deviceControl.connect()
+                        }
+                        .disabled(deviceControl.busy)
+                    } else {
+                        Button("断开设备", role: .destructive) {
+                            deviceControl.disconnect()
+                        }
+                    }
+                    if deviceControl.busy {
+                        ProgressView()
+                    }
+                    if deviceControl.deviceConnected {
+                        Button("刷新设备信息") { deviceControl.refreshInfo() }
+                        Button("读取应用列表") { deviceControl.listApps() }
+                        Button("截取屏幕") { deviceControl.takeScreenshot() }
+                        Button("重启设备", role: .destructive) { powerAction = "restart" }
+                        Button("关机", role: .destructive) { powerAction = "shutdown" }
+                        if !deviceControl.infoText.isEmpty {
+                            Text(deviceControl.infoText)
+                                .font(.caption)
+                                .textSelection(.enabled)
+                        }
+                        if let image = deviceControl.screenshot {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        if !deviceControl.appsText.isEmpty {
+                            DisclosureGroup("应用列表") {
+                                ScrollView {
+                                    Text(deviceControl.appsText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 260)
+                            }
+                        }
+                    }
+                    if !deviceControl.lastMessage.isEmpty {
+                        Text(deviceControl.lastMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("能力清单") {
                     ForEach(Capability.inventory) { item in
                         VStack(alignment: .leading, spacing: 4) {
@@ -180,7 +255,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.4").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.5").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -189,6 +264,7 @@ struct ContentView: View {
             logs.add("设备：\(device.model)，\(device.systemVersion)")
             pairing.onLog = { logs.add($0) }
             control.onLog = { logs.add($0) }
+            deviceControl.onLog = { logs.add($0) }
             control.onAction = { action in
                 switch action.lowercased() {
                 case "loopback":
@@ -204,6 +280,24 @@ struct ContentView: View {
                     return "未知操作 \(action)"
                 }
             }
+        }
+        .confirmationDialog(
+            "确认电源操作",
+            isPresented: Binding(
+                get: { powerAction != nil },
+                set: { if !$0 { powerAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = powerAction {
+                Button(action == "restart" ? "确认重启设备" : "确认关机", role: .destructive) {
+                    deviceControl.power(action)
+                    powerAction = nil
+                }
+            }
+            Button("取消", role: .cancel) { powerAction = nil }
+        } message: {
+            Text("该操作会立即中断 iPhone 当前运行。")
         }
     }
 

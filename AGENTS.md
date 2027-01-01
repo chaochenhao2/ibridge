@@ -11,8 +11,10 @@ See `README.md` for scope and limitations.
 - `iBridge/LoopbackProbe.swift` — Network.framework loopback TCP test
 - `iBridge/SelfControlService.swift` — app-local pairing token handshake + command channel (`PING`/`STATUS`/`ECHO`/`ACTION`)
 - `iBridge/OnDevicePairing.swift` — iOS 27+ RPPairing host, Bonjour `_remotepairing-pairable-host._tcp`, BGContinuedProcessingTask, saves `Application Support/iBridge/rppairing.plist`
+- `iBridge/DeviceControl.swift` — computer mode: WireGuard loopback + RPPairing tunnel + RSD actions (info/apps/screenshot/restart/shutdown)
 - `iBridge/ib_rppairing.h`, `iBridge/iBridge-Bridging-Header.h` — C FFI header
-- `rppairing/` — Rust staticlib wrapping idevice 0.1.68 `PairableHost` (MIT), built by CI for iOS device/simulator
+- `rppairing/` — Rust staticlib wrapping idevice 0.1.68 (RPPairing host, loopback WireGuard, RSD tunnel), built by CI for iOS device/simulator
+- `rppairing/src/wireguard.rs` — adapted from SideInstaller by FrizzleM & Cyberfilo (attribution required); do not remove the attribution header
 - `iBridge/Capability.swift` — capability inventory model
 - `iBridge/LoggerStore.swift` — in-app log store
 - `iBridge/Info.plist` — explicit app manifest; registered in `project.pbxproj` but NOT in Resources build phase
@@ -28,8 +30,9 @@ See `README.md` for scope and limitations.
 - Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
   in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
   `UIApplicationSceneManifest` must exist.
-- ContentView shows Screen/Native resolution rows and version `0.4` to verify the installed build.
-- App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record; remote control still needs a loopback VPN + developer services, so keep capability audit honest.
+- ContentView shows Screen/Native resolution rows and version `0.5` to verify the installed build.
+- App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record. Computer mode needs the user to import `Loopback.conf` into the WireGuard app; iBridge runs the WireGuard server on 127.0.0.1:51820. Then RPPairing→TLS-PSK→RSD tunnel exposes lockdown/installation_proxy/screenshotr/diagnostics_relay.
+- Computer mode Rust flow: `RpPairingFile::from_bytes` → TCP 10.7.0.1:49152 → `RemotePairingClient` pair-verify/validate → `create_tcp_listener` → TCP tunnel port → `connect_tls_psk_tunnel_native` → `Adapter` → `RsdHandshake`; store session globally and take/put it back around each FFI call.
 - Rust static lib: CI runs `cargo build --release --target <aarch64-apple-ios|x86_64-apple-ios>` and copies `libib_rppairing.a` to `build/ios-arm64/lib` or `build/ios-sim/lib`; pbxproj links it only for matching SDK. Rust crate must stay type-checkable with `cargo check --manifest-path rppairing/Cargo.toml`.
 - On-device pairing Info.plist keys: `BGTaskSchedulerPermittedIdentifiers` (`$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*`), `NSBonjourServices`, `NSLocalNetworkUsageDescription`.
 - Pairing file persists at `Application Support/iBridge/rppairing.plist`; `OnDevicePairing.init` reloads it on launch (device name in `UserDefaults` key `ibridge.pairedDeviceName`). Uninstalling the app deletes the container and the pairing file.

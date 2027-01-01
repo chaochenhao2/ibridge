@@ -5,6 +5,9 @@
 //! Settings > Privacy & Security > Developer Mode, and this module returns the
 //! resulting RPPairing plist bytes. Protocol implementation: idevice (MIT).
 
+mod device;
+mod wireguard;
+
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::net::{Ipv4Addr, TcpListener};
 use std::ptr;
@@ -16,6 +19,37 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 const HOST_MODEL: &str = "Mac17,7";
+
+pub(crate) fn cstr(value: &str) -> *mut c_char {
+    CString::new(value).unwrap_or_default().into_raw()
+}
+
+pub(crate) fn req_str<'a>(pointer: *const c_char) -> Option<&'a str> {
+    if pointer.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(pointer) }.to_str().ok()
+}
+
+#[no_mangle]
+pub extern "C" fn ib_loopback_start() {
+    wireguard::start();
+}
+
+#[no_mangle]
+pub extern "C" fn ib_loopback_stop() {
+    wireguard::stop();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ib_loopback_status(out_seen_ms: *mut i64) -> i32 {
+    wireguard::status_ffi(out_seen_ms)
+}
+
+#[no_mangle]
+pub extern "C" fn ib_loopback_config() -> *mut c_char {
+    wireguard::config_ffi()
+}
 
 pub type IbRpPinCallback = Option<extern "C" fn(pin: *const c_char, context: *mut c_void)>;
 

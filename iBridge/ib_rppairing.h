@@ -22,4 +22,23 @@ void ib_rp_free(IbRpPairing *session);
 void ib_rp_bytes_free(uint8_t *bytes, size_t len);
 void ib_rp_string_free(char *string);
 
+/* Loopback VPN (WireGuard server on 127.0.0.1:51820) */
+void ib_loopback_start(void);
+void ib_loopback_stop(void);
+int32_t ib_loopback_status(int64_t *out_seen_ms);
+char *ib_loopback_config(void);
+
+/* Device control over RPPairing -> TLS-PSK -> RSD */
+int32_t ib_device_connect(const uint8_t *pairing, size_t pairing_len,
+                          const char *device_ip, const char *host_name,
+                          char **error);
+void ib_device_disconnect(void);
+int32_t ib_device_connected(void);
+int32_t ib_device_info(char **out_json, char **error);
+int32_t ib_device_list_apps(char **out_json, char **error);
+int32_t ib_device_screenshot(uint8_t **out_data, size_t *out_len, char **error);
+int32_t ib_device_power(const char *action, char **error);
+void ib_device_free_string(char *string);
+void ib_device_free_bytes(uint8_t *bytes, size_t len);
+
 #endif /* IB_RPPAIRING_H */

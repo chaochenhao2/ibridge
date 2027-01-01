@@ -1,0 +1,284 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// Computer-mode control: loopback VPN + RPPairing tunnel + RSD services.
+@MainActor
+final class DeviceControl: ObservableObject {
+    @Published private(set) var loopbackState = 0
+    @Published private(set) var loopbackSeenMS: Int64 = -1
+    @Published private(set) var deviceConnected = false
+    @Published private(set) var busy = false
+    @Published private(set) var infoText = "未连接"
+    @Published private(set) var appsText = ""
+    @Published private(set) var screenshot: UIImage?
+    @Published private(set) var lastMessage = ""
+    @Published var configURL: URL?
+    var onLog: ((String) -> Void)?
+
+    nonisolated static let deviceIP = "10.7.0.1"
+
+    private var statusTimer: Timer?
+
+    private func log(_ message: String) {
+        onLog?("电脑模式：\(message)")
+    }
+
+    private func takeString(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let pointer else { return nil }
+        defer { ib_device_free_string(pointer) }
+        return String(cString: pointer)
+    }
+
+    var loopbackText: String {
+        switch loopbackState {
+        case 1: return "运行中（\(Self.deviceIP) 已回环）"
+        case 2: return "端口 51820 被其他 App 占用"
+        default: return "未启动"
+        }
+    }
+
+    func refreshLoopbackStatus() {
+        var seen: Int64 = -1
+        let state = ib_loopback_status(&seen)
+        loopbackState = state
+        loopbackSeenMS = seen
+    }
+
+    func startLoopback() {
+        ib_loopback_start()
+        refreshLoopbackStatus()
+        log("已启动回环服务")
+        statusTimer?.invalidate()
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+            Task { @MainActor in
+                DeviceControl.shared.refreshLoopbackStatus()
+            }
+        }
+    }
+
+    func stopLoopback() {
+        statusTimer?.invalidate()
+        statusTimer = nil
+        ib_loopback_stop()
+        refreshLoopbackStatus()
+        log("已停止回环服务")
+    }
+
+    func prepareConfig() {
+        guard let raw = ib_loopback_config() else {
+            lastMessage = "无法生成 Loopback.conf"
+            return
+        }
+        let text = takeString(raw) ?? ""
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Loopback.conf")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            configURL = url
+            log("已生成 Loopback.conf")
+        } catch {
+            lastMessage = "写入 Loopback.conf 失败：\(error.localizedDescription)"
+        }
+    }
+
+    func connect() {
+        guard !busy else { return }
+        guard let pairingData = OnDevicePairing.shared.savedPairingData() else {
+            lastMessage = "没有找到配对文件，请先完成设备端自配对。"
+            return
+        }
+        busy = true
+        lastMessage = "正在连接设备…"
+        log("正在连接 \(Self.deviceIP)")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = pairingData.withUnsafeBytes { buffer -> Int32 in
+                let base = buffer.bindMemory(to: UInt8.self).baseAddress
+                return ib_device_connect(base, pairingData.count, Self.deviceIP, "iBridge", &failure)
+            }
+            let errorText = status == 0 ? nil : Self.errorText(failure)
+            ib_device_free_string(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishConnect(status: status, error: errorText)
+            }
+        }
+    }
+
+    nonisolated private static func errorText(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let pointer else { return nil }
+        defer { ib_device_free_string(pointer) }
+        return String(cString: pointer)
+    }
+
+    private func finishConnect(status: Int32, error: String?) {
+        busy = false
+        if status == 0 {
+            deviceConnected = true
+            lastMessage = "设备已连接"
+            log("设备已连接")
+            refreshInfo()
+        } else {
+            deviceConnected = false
+            lastMessage = error ?? "连接失败"
+            log("连接失败：\(error ?? "未知")")
+        }
+    }
+
+    func disconnect() {
+        ib_device_disconnect()
+        deviceConnected = false
+        infoText = "未连接"
+        appsText = ""
+        screenshot = nil
+        lastMessage = "已断开设备"
+        log("已断开设备")
+    }
+
+    func refreshInfo() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_info(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishInfo(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    nonisolated private static func takeText(_ pointer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let pointer else { return nil }
+        defer { ib_device_free_string(pointer) }
+        return String(cString: pointer)
+    }
+
+    private func finishInfo(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            lastMessage = error ?? "读取设备信息失败"
+            log(lastMessage)
+            return
+        }
+        let name = dict["DeviceName"] as? String ?? "-"
+        let model = dict["ProductType"] as? String ?? "-"
+        let version = dict["ProductVersion"] as? String ?? "-"
+        let build = dict["BuildVersion"] as? String ?? "-"
+        let serial = dict["SerialNumber"] as? String ?? "-"
+        let udid = dict["UniqueDeviceID"] as? String ?? "-"
+        let arch = dict["CPUArchitecture"] as? String ?? "-"
+        infoText = """
+        名称：\(name)
+        机型：\(model)
+        系统：iOS \(version)（\(build)）
+        序列号：\(serial)
+        UDID：\(udid)
+        架构：\(arch)
+        """
+        lastMessage = "设备信息已更新"
+        log("已读取设备信息")
+    }
+
+    func listApps() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_list_apps(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishApps(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishApps(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "读取应用列表失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.prefix(80).map { item -> String in
+            let name = item["name"] as? String ?? "-"
+            let bundle = item["bundle_id"] as? String ?? "-"
+            let version = item["version"] as? String ?? ""
+            return version.isEmpty ? "\(name)  [\(bundle)]" : "\(name) \(version)  [\(bundle)]"
+        }
+        appsText = "共 \(list.count) 个用户应用" + (list.count > 80 ? "（显示前 80 个）" : "") + "\n" + lines.joined(separator: "\n")
+        lastMessage = "已读取应用列表"
+        log("已读取 \(list.count) 个应用")
+    }
+
+    func takeScreenshot() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_screenshot(&bytes, &length, &failure)
+            var imageData: Data?
+            if status == 0, let bytes, length > 0 {
+                imageData = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishScreenshot(status: status, data: imageData, error: errorText)
+            }
+        }
+    }
+
+    private func finishScreenshot(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data, let image = UIImage(data: data) else {
+            lastMessage = error ?? "截图失败"
+            log(lastMessage)
+            return
+        }
+        screenshot = image
+        lastMessage = "截图成功（\(data.count) 字节）"
+        log("截图成功")
+    }
+
+    func power(_ action: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        let label = action == "restart" ? "重启" : action == "shutdown" ? "关机" : "休眠"
+        log("正在请求\(label)")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = action.withCString { ib_device_power($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishPower(status: status, label: label, error: errorText)
+            }
+        }
+    }
+
+    private func finishPower(status: Int32, label: String, error: String?) {
+        busy = false
+        if status == 0 {
+            lastMessage = "已发送\(label)请求"
+            log("已发送\(label)请求")
+            if label == "关机" || label == "重启" {
+                deviceConnected = false
+                infoText = "未连接"
+            }
+        } else {
+            lastMessage = error ?? "\(label)失败"
+            log(lastMessage)
+        }
+    }
+}
+
+extension DeviceControl {
+    static let shared = DeviceControl()
+}
