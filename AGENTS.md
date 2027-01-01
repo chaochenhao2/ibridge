@@ -30,8 +30,10 @@ See `README.md` for scope and limitations.
 - Launch screen uses `UILaunchStoryboardName = LaunchScreen` + `LaunchScreen.storyboard`
   in Resources (more reliable than empty `UILaunchScreen` dict across iOS versions).
   `UIApplicationSceneManifest` must exist.
-- ContentView shows Screen/Native resolution rows and version `0.5` to verify the installed build.
-- App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record. Computer mode needs the user to import `Loopback.conf` into the WireGuard app; iBridge runs the WireGuard server on 127.0.0.1:51820. Then RPPairing→TLS-PSK→RSD tunnel exposes lockdown/installation_proxy/screenshotr/diagnostics_relay.
+- ContentView shows Screen/Native resolution rows and version `0.6` to verify the installed build.
+- App-local self-pairing/self-control is loopback-only (own-state actions). On-device RPPairing (iOS 27+) is real and saves a pairing record.
+- Computer mode prefers LocalDevVPN when installed: `localdevvpn://enable?scheme=ibridge` connects the loopback and returns to `ibridge://`; on return `DeviceControl` auto-connects (with retries). WireGuard loopback server on 127.0.0.1:51820 + `Loopback.conf` remains as fallback. Then RPPairing→TLS-PSK→RSD tunnel exposes lockdown/installation_proxy/screenshotr/diagnostics_relay.
+- Info.plist needs `CFBundleURLTypes` scheme `ibridge` and `LSApplicationQueriesSchemes` containing `localdevvpn`.
 - Computer mode Rust flow: `RpPairingFile::from_bytes` → TCP 10.7.0.1:49152 → `RemotePairingClient` pair-verify/validate → `create_tcp_listener` → TCP tunnel port → `connect_tls_psk_tunnel_native` → `Adapter` → `RsdHandshake`; store session globally and take/put it back around each FFI call.
 - Rust static lib: CI runs `cargo build --release --target <aarch64-apple-ios|x86_64-apple-ios>` and copies `libib_rppairing.a` to `build/ios-arm64/lib` or `build/ios-sim/lib`; pbxproj links it only for matching SDK. Rust crate must stay type-checkable with `cargo check --manifest-path rppairing/Cargo.toml`.
 - On-device pairing Info.plist keys: `BGTaskSchedulerPermittedIdentifiers` (`$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*`), `NSBonjourServices`, `NSLocalNetworkUsageDescription`.

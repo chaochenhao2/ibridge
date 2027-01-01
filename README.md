@@ -1,4 +1,4 @@
-# iBridge 0.5 — iPhone Self-Connection Probe
+# iBridge 0.6 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -11,10 +11,12 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
 - **On-device Remote Pairing host (iOS 27+)**: advertises
   `_remotepairing-pairable-host._tcp`, lets the iPhone pair with iBridge from
   Settings > Privacy & Security > Developer Mode, and saves the RPPairing plist
-- **Computer mode (control this iPhone)**: starts a local WireGuard loopback
-  server (`127.0.0.1:51820`) and produces `Loopback.conf`; after the WireGuard
-  app connects, iBridge opens an RPPairing → TLS-PSK → RSD tunnel and can read
-  device info, list user apps, take screenshots, and restart/shutdown the device
+- **Computer mode (control this iPhone)**: one-tap LocalDevVPN support
+  (`localdevvpn://enable?scheme=ibridge`, auto-connects on return via `ibridge://`),
+  plus a built-in WireGuard loopback server (`127.0.0.1:51820`) and `Loopback.conf`
+  as fallback. After the loopback VPN connects, iBridge opens an RPPairing →
+  TLS-PSK → RSD tunnel and can read device info, list user apps, take screenshots,
+  and restart/shutdown the device
 - Capability report with explicit limitations
 - In-app event log
 

@@ -142,28 +142,45 @@ struct ContentView: View {
                 }
 
                 Section("电脑模式（配对后控制本机）") {
-                    infoRow("回环服务", deviceControl.loopbackText)
-                    if deviceControl.loopbackState == 0 {
-                        Button("启动回环服务") {
-                            deviceControl.startLoopback()
+                    if deviceControl.localDevVPNInstalled {
+                        Button {
+                            deviceControl.startLocalDevVPN()
+                        } label: {
+                            Label("一键启动 LocalDevVPN 并连接", systemImage: "bolt.horizontal.circle")
                         }
+                        .disabled(deviceControl.localDevVPNOpening || deviceControl.busy)
+                        Text("点击后会打开 LocalDevVPN 自动连接回环并返回 iBridge，返回后自动连接设备。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else {
-                        Button("停止回环服务", role: .destructive) {
-                            deviceControl.stopLoopback()
-                        }
+                        Text("未检测到 LocalDevVPN。可以安装后一键启动，或使用下方 WireGuard 回环。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    if let url = deviceControl.configURL {
-                        ShareLink(item: url) {
-                            Label("分享 Loopback.conf 给 WireGuard", systemImage: "square.and.arrow.up")
+                    DisclosureGroup("备用：WireGuard 回环") {
+                        infoRow("回环服务", deviceControl.loopbackText)
+                        if deviceControl.loopbackState == 0 {
+                            Button("启动回环服务") {
+                                deviceControl.startLoopback()
+                            }
+                        } else {
+                            Button("停止回环服务", role: .destructive) {
+                                deviceControl.stopLoopback()
+                            }
                         }
-                    } else {
-                        Button("生成 Loopback 配置") {
-                            deviceControl.prepareConfig()
+                        if let url = deviceControl.configURL {
+                            ShareLink(item: url) {
+                                Label("分享 Loopback.conf 给 WireGuard", systemImage: "square.and.arrow.up")
+                            }
+                        } else {
+                            Button("生成 Loopback 配置") {
+                                deviceControl.prepareConfig()
+                            }
                         }
+                        Text("步骤：1) 启动回环服务；2) 生成并分享 Loopback.conf，在 WireGuard 中导入并打开 VPN；3) 连接设备。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Text("步骤：1) 启动回环服务；2) 生成并分享 Loopback.conf，在 WireGuard 中导入并打开 VPN；3) 连接设备。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     infoRow("设备连接", deviceControl.deviceConnected ? "已连接" : "未连接")
                     if !deviceControl.deviceConnected {
                         Button("连接设备") {
@@ -255,7 +272,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.5").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.6").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -279,6 +296,12 @@ struct ContentView: View {
                 default:
                     return "未知操作 \(action)"
                 }
+            }
+        }
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "ibridge" {
+                logs.add("已通过 ibridge:// 返回")
+                deviceControl.handleLocalDevVPNReturn()
             }
         }
         .confirmationDialog(

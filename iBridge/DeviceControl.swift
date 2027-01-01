@@ -14,7 +14,10 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var screenshot: UIImage?
     @Published private(set) var lastMessage = ""
     @Published var configURL: URL?
+    @Published private(set) var localDevVPNOpening = false
     var onLog: ((String) -> Void)?
+    private var pendingAutoConnect = false
+    private var autoConnectRetries = 0
 
     nonisolated static let deviceIP = "10.7.0.1"
 
@@ -35,6 +38,43 @@ final class DeviceControl: ObservableObject {
         case 1: return "运行中（\(Self.deviceIP) 已回环）"
         case 2: return "端口 51820 被其他 App 占用"
         default: return "未启动"
+        }
+    }
+
+    var localDevVPNInstalled: Bool {
+        guard let url = URL(string: "localdevvpn://") else { return false }
+        return UIApplication.shared.canOpenURL(url)
+    }
+
+    func startLocalDevVPN() {
+        guard let url = URL(string: "localdevvpn://enable?scheme=ibridge") else { return }
+        localDevVPNOpening = true
+        pendingAutoConnect = true
+        autoConnectRetries = 1
+        lastMessage = "正在打开 LocalDevVPN…"
+        log("正在打开 LocalDevVPN")
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            Task { @MainActor in
+                guard let self else { return }
+                self.localDevVPNOpening = false
+                if !opened {
+                    self.pendingAutoConnect = false
+                    self.lastMessage = "无法打开 LocalDevVPN，请确认已安装。"
+                    self.log("无法打开 LocalDevVPN")
+                }
+            }
+        }
+    }
+
+    func handleLocalDevVPNReturn() {
+        log("已从 LocalDevVPN 返回")
+        guard pendingAutoConnect else { return }
+        lastMessage = "LocalDevVPN 已连接，正在自动连接设备…"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.pendingAutoConnect, !self.deviceConnected else { return }
+                self.connect()
+            }
         }
     }
 
@@ -113,11 +153,24 @@ final class DeviceControl: ObservableObject {
     private func finishConnect(status: Int32, error: String?) {
         busy = false
         if status == 0 {
+            pendingAutoConnect = false
+            autoConnectRetries = 0
             deviceConnected = true
             lastMessage = "设备已连接"
             log("设备已连接")
             refreshInfo()
+        } else if pendingAutoConnect && autoConnectRetries > 0 {
+            autoConnectRetries -= 1
+            lastMessage = "LocalDevVPN 可能还没完全就绪，正在重试…"
+            log("连接失败，1.5 秒后重试")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.pendingAutoConnect, !self.deviceConnected else { return }
+                    self.connect()
+                }
+            }
         } else {
+            pendingAutoConnect = false
             deviceConnected = false
             lastMessage = error ?? "连接失败"
             log("连接失败：\(error ?? "未知")")
