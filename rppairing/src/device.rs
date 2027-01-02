@@ -31,9 +31,12 @@ use idevice::crashreportcopymobile::CrashReportCopyMobileClient;
 use idevice::house_arrest::HouseArrestClient;
 use idevice::misagent::MisagentClient;
 use idevice::pcapd::PcapdClient;
+use idevice::dvt::device_info::DeviceInfoClient;
+use idevice::dvt::graphics::GraphicsClient;
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::network_monitor::{NetworkEvent, NetworkMonitorClient};
 use idevice::dvt::process_control::ProcessControlClient;
+use idevice::dvt::sysmontap::{SysmontapClient, SysmontapConfig, SysmontapSample};
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
@@ -2775,6 +2778,207 @@ pub extern "C" fn ib_device_display_active() -> i32 {
         1
     } else {
         0
+    }
+}
+
+fn plist_number(value: Option<&plist::Value>) -> f64 {
+    match value {
+        Some(plist::Value::Real(f)) => *f,
+        Some(plist::Value::Integer(i)) => i.as_signed().map(|v| v as f64).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn sysmontap_sample_json(sample: SysmontapSample) -> Value {
+    let mut processes: Vec<Value> = Vec::new();
+    if let Some(processes_dict) = sample.processes {
+        for (pid_key, value) in processes_dict {
+            let Some(dict) = value.as_dictionary() else {
+                continue;
+            };
+            let pid = dict
+                .get("pid")
+                .and_then(|v| match v {
+                    plist::Value::Integer(i) => i.as_unsigned(),
+                    _ => None,
+                })
+                .unwrap_or_else(|| pid_key.parse::<u64>().unwrap_or(0));
+            let name = dict.get("name").map(plist_string).unwrap_or_default();
+            let cpu = plist_number(dict.get("cpuUsage"));
+            let mem = plist_number(dict.get("physFootprint"));
+            processes.push(json!({
+                "pid": pid,
+                "name": name,
+                "cpu": cpu,
+                "mem": mem,
+            }));
+        }
+    }
+    processes.sort_by(|a, b| {
+        let ac = a["cpu"].as_f64().unwrap_or(0.0);
+        let bc = b["cpu"].as_f64().unwrap_or(0.0);
+        bc.partial_cmp(&ac).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    processes.truncate(25);
+    let system_cpu = sample
+        .system_cpu_usage
+        .map(|d| plist_to_json(&plist::Value::Dictionary(d)))
+        .unwrap_or(Value::Null);
+    let system = sample
+        .system
+        .map(|items| Value::Array(items.iter().map(plist_to_json).collect()))
+        .unwrap_or(Value::Null);
+    json!({
+        "processes": processes,
+        "system_cpu": system_cpu,
+        "system": system,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_system_monitor(
+    duration_ms: i32,
+    max_samples: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(1000, 30000) as u64);
+    let max_samples = max_samples.clamp(1, 60) as usize;
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let wanted = [
+            "pid",
+            "name",
+            "cpuUsage",
+            "physFootprint",
+            "memResidentSize",
+            "memVirtualSize",
+            "threadCount",
+            "isApp",
+            "startAbsTime",
+        ];
+        let attributes: Vec<String> = {
+            let mut info = DeviceInfoClient::new(&mut remote)
+                .await
+                .map_err(|e| format!("打开设备信息通道失败：{e}"))?;
+            let available = info.sysmon_process_attributes().await.unwrap_or_default();
+            let filtered: Vec<String> = wanted
+                .iter()
+                .filter(|name| available.iter().any(|item| item == *name))
+                .map(|name| name.to_string())
+                .collect();
+            if filtered.is_empty() {
+                available.into_iter().take(8).collect()
+            } else {
+                filtered
+            }
+        };
+        let mut tap = SysmontapClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开系统监控通道失败：{e}"))?;
+        let config = SysmontapConfig {
+            interval_ms: 500,
+            process_attributes: attributes,
+            system_attributes: Vec::new(),
+        };
+        tap.set_config(&config)
+            .await
+            .map_err(|e| format!("配置系统监控失败：{e}"))?;
+        tap.start()
+            .await
+            .map_err(|e| format!("启动系统监控失败：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut samples = Vec::new();
+        while samples.len() < max_samples {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(
+                left.min(Duration::from_millis(1200)),
+                tap.next_sample(),
+            )
+            .await
+            {
+                Ok(Ok(sample)) => samples.push(sysmontap_sample_json(sample)),
+                _ => break,
+            }
+        }
+        let _ = tap.stop().await;
+        Ok((session, Value::Array(samples)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_gpu_monitor(
+    duration_ms: i32,
+    max_samples: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(1000, 30000) as u64);
+    let max_samples = max_samples.clamp(1, 60) as usize;
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut graphics = GraphicsClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开图形监控通道失败：{e}"))?;
+        graphics
+            .start_sampling(1.0)
+            .await
+            .map_err(|e| format!("启动图形监控失败：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut samples = Vec::new();
+        while samples.len() < max_samples {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left.min(Duration::from_millis(1200)), graphics.sample())
+                .await
+            {
+                Ok(Ok(sample)) => samples.push(json!({
+                    "timestamp": sample.timestamp,
+                    "fps": sample.fps,
+                    "alloc_memory": sample.alloc_system_memory,
+                    "in_use_memory": sample.in_use_system_memory,
+                    "in_use_driver_memory": sample.in_use_system_memory_driver,
+                    "gpu": sample.gpu_bundle_name,
+                    "recovery_count": sample.recovery_count,
+                })),
+                _ => break,
+            }
+        }
+        let _ = graphics.stop_sampling().await;
+        Ok((session, Value::Array(samples)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
     }
 }
 

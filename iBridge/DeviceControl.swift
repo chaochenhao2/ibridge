@@ -347,6 +347,8 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var pcapURL: URL?
     @Published private(set) var installProgress: Int?
     @Published private(set) var networkMonitorText = ""
+    @Published private(set) var systemMonitorText = ""
+    @Published private(set) var gpuMonitorText = ""
     @Published private(set) var displayStreaming = false
     @Published private(set) var displayFrames = 0
     @Published private(set) var displayStatus = ""
@@ -2310,6 +2312,91 @@ final class DeviceControl: ObservableObject {
         }
         networkMonitorText = lines.isEmpty ? "未捕获到网络事件" : lines.joined(separator: "\n")
         lastMessage = "已捕获 \(list.count) 条网络事件"
+        log(lastMessage)
+    }
+
+    func monitorSystem() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在采样系统进程 5 秒…"
+        log("开始系统监控 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_system_monitor(5000, 10, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSystemMonitor(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishSystemMonitor(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let last = list.last else {
+            lastMessage = error ?? "系统监控失败"
+            log(lastMessage)
+            return
+        }
+        var lines: [String] = []
+        if let system = last["system_cpu"] as? [String: Any], !system.isEmpty {
+            let parts = system.keys.sorted().map { "\($0)=\(system[$0] ?? "")" }
+            lines.append("系统 CPU：" + parts.joined(separator: " "))
+        }
+        if let processes = last["processes"] as? [[String: Any]] {
+            for item in processes.prefix(20) {
+                let pid = item["pid"] as? Int ?? 0
+                let name = item["name"] as? String ?? "-"
+                let cpu = (item["cpu"] as? NSNumber)?.doubleValue ?? 0
+                let mem = (item["mem"] as? NSNumber)?.doubleValue ?? 0
+                lines.append(String(format: "PID %d  %@  CPU %.2f  内存 %.1f MB", pid, name, cpu, mem / 1_048_576.0))
+            }
+        }
+        systemMonitorText = lines.isEmpty ? "未采集到进程数据" : lines.joined(separator: "\n")
+        lastMessage = "系统监控完成（\(list.count) 个采样）"
+        log(lastMessage)
+    }
+
+    func monitorGPU() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在采样 GPU 5 秒…"
+        log("开始 GPU 监控 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_gpu_monitor(5000, 10, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishGPUMonitor(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishGPUMonitor(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let last = list.last else {
+            lastMessage = error ?? "GPU 监控失败"
+            log(lastMessage)
+            return
+        }
+        let fps = (last["fps"] as? NSNumber)?.doubleValue ?? 0
+        let alloc = (last["alloc_memory"] as? NSNumber)?.doubleValue ?? 0
+        let inUse = (last["in_use_memory"] as? NSNumber)?.doubleValue ?? 0
+        let driver = (last["in_use_driver_memory"] as? NSNumber)?.doubleValue ?? 0
+        let gpu = last["gpu"] as? String ?? "-"
+        let recoveries = last["recovery_count"] as? Int ?? 0
+        gpuMonitorText = String(
+            format: "GPU：%@\n帧率：%.1f FPS\n已分配显存：%.1f MB\n使用中显存：%.1f MB\n驱动显存：%.1f MB\n恢复次数：%d",
+            gpu, fps, alloc / 1_048_576.0, inUse / 1_048_576.0, driver / 1_048_576.0, recoveries
+        )
+        lastMessage = "GPU 监控完成（\(list.count) 个采样）"
         log(lastMessage)
     }
 

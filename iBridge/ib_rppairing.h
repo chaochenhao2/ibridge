@@ -89,6 +89,10 @@ int32_t ib_device_display_start(IbFrameCallback callback, void *context, int32_t
                                 char **out_json, char **error);
 void ib_device_display_stop(void);
 int32_t ib_device_display_active(void);
+int32_t ib_device_system_monitor(int32_t duration_ms, int32_t max_samples,
+                                 char **out_json, char **error);
+int32_t ib_device_gpu_monitor(int32_t duration_ms, int32_t max_samples,
+                              char **out_json, char **error);
 int32_t ib_device_crash_list(char **out_json, char **error);
 int32_t ib_device_crash_read(const char *name, uint8_t **out_data, size_t *out_len, char **error);
 int32_t ib_device_crash_delete(const char *name, char **error);

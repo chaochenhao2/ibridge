@@ -624,6 +624,31 @@ struct ContentView: View {
                                 .frame(maxHeight: 200)
                             }
                         }
+                        DisclosureGroup("系统监控（CPU / 内存）") {
+                            Button("采样进程 5 秒") { deviceControl.monitorSystem() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.systemMonitorText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.systemMonitorText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 240)
+                            }
+                        }
+                        DisclosureGroup("GPU 监控") {
+                            Button("采样 GPU 5 秒") { deviceControl.monitorGPU() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.gpuMonitorText.isEmpty {
+                                Text(deviceControl.gpuMonitorText)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -760,7 +785,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.17").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.18").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
