@@ -32,6 +32,7 @@ use idevice::house_arrest::HouseArrestClient;
 use idevice::misagent::MisagentClient;
 use idevice::pcapd::PcapdClient;
 use idevice::dvt::device_info::DeviceInfoClient;
+use idevice::dvt::energy_monitor::{EnergyMonitorClient, EnergySample};
 use idevice::dvt::graphics::GraphicsClient;
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::network_monitor::{NetworkEvent, NetworkMonitorClient};
@@ -3145,6 +3146,109 @@ pub extern "C" fn ib_device_oslog(
             }
         }
         Ok((session, json!(lines)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_energy_monitor(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut energy = EnergyMonitorClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开能耗监控通道失败：{e}"))?;
+        energy
+            .start_sampling(&[])
+            .await
+            .map_err(|e| format!("启动能耗采样失败：{e}"))?;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let raw = energy
+            .sample_attributes(&[])
+            .await
+            .map_err(|e| format!("读取能耗采样失败：{e}"))?;
+        let _ = energy.stop_sampling(&[]).await;
+        let samples = EnergySample::from_bytes(&raw)
+            .map_err(|e| format!("解析能耗数据失败：{e}"))?;
+        let mut list: Vec<Value> = samples
+            .iter()
+            .map(|s| {
+                json!({
+                    "pid": s.pid,
+                    "timestamp": s.timestamp,
+                    "total": s.total_energy,
+                    "cpu": s.cpu_energy,
+                    "gpu": s.gpu_energy,
+                    "networking": s.networking_energy,
+                    "display": s.display_energy,
+                    "location": s.location_energy,
+                    "appstate": s.appstate_energy,
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            let av = a["total"].as_f64().unwrap_or(0.0);
+            let bv = b["total"].as_f64().unwrap_or(0.0);
+            bv.partial_cmp(&av).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok((session, Value::Array(list)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_dvt_info(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut info = DeviceInfoClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开设备信息通道失败：{e}"))?;
+        let hardware = info
+            .hardware_information()
+            .await
+            .map_err(|e| format!("读取硬件信息失败：{e}"))?;
+        let network = info
+            .network_information()
+            .await
+            .map_err(|e| format!("读取网络信息失败：{e}"))?;
+        Ok((
+            session,
+            json!({
+                "hardware": plist_to_json(&plist::Value::Dictionary(hardware)),
+                "network": plist_to_json(&plist::Value::Dictionary(network)),
+            }),
+        ))
     }));
     match result {
         Ok(value) => {

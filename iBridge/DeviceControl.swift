@@ -353,6 +353,8 @@ final class DeviceControl: ObservableObject {
     @Published var notificationName = "com.apple.itunes-mobdev.syncWillStart"
     @Published private(set) var oslogText = ""
     @Published var oslogPID = ""
+    @Published private(set) var energyMonitorText = ""
+    @Published private(set) var dvtInfoText = ""
     @Published private(set) var displayStreaming = false
     @Published private(set) var displayFrames = 0
     @Published private(set) var displayStatus = ""
@@ -2480,6 +2482,83 @@ final class DeviceControl: ObservableObject {
         }
         oslogText = list.isEmpty ? "未捕获到 os_log" : list.joined(separator: "\n")
         lastMessage = "已采集 \(list.count) 条 os_log"
+        log(lastMessage)
+    }
+
+    func monitorEnergy() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在采样能耗…"
+        log("开始能耗监控")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_energy_monitor(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishEnergyMonitor(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishEnergyMonitor(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "能耗监控失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.prefix(20).map { item -> String in
+            let pid = item["pid"] as? Int ?? 0
+            let total = (item["total"] as? NSNumber)?.doubleValue ?? 0
+            let cpu = (item["cpu"] as? NSNumber)?.doubleValue ?? 0
+            let gpu = (item["gpu"] as? NSNumber)?.doubleValue ?? 0
+            let net = (item["networking"] as? NSNumber)?.doubleValue ?? 0
+            let display = (item["display"] as? NSNumber)?.doubleValue ?? 0
+            return String(format: "PID %d  总 %.3f  CPU %.3f  GPU %.3f  网络 %.3f  屏幕 %.3f", pid, total, cpu, gpu, net, display)
+        }
+        energyMonitorText = lines.isEmpty ? "没有能耗数据" : lines.joined(separator: "\n")
+        lastMessage = "能耗采样完成（\(list.count) 个进程）"
+        log(lastMessage)
+    }
+
+    func loadDVTInfo() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在读取 DVT 硬件/网络信息…"
+        log("读取 DVT 硬件/网络信息")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_dvt_info(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDVTInfo(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishDVTInfo(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            lastMessage = error ?? "读取 DVT 信息失败"
+            log(lastMessage)
+            return
+        }
+        func render(_ title: String, _ value: Any?) -> String {
+            guard let sub = value as? [String: Any], !sub.isEmpty else { return "\(title)：无数据" }
+            let body = sub.keys.sorted().map { key -> String in
+                let v = sub[key] ?? ""
+                return "  \(key): \(v)"
+            }.joined(separator: "\n")
+            return "\(title)：\n\(body)"
+        }
+        dvtInfoText = render("硬件信息", dict["hardware"]) + "\n\n" + render("网络信息", dict["network"])
+        lastMessage = "已读取 DVT 硬件/网络信息"
         log(lastMessage)
     }
 

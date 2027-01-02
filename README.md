@@ -1,4 +1,4 @@
-# iBridge 0.19 — iPhone Self-Connection Probe
+# iBridge 0.20 — iPhone Self-Connection Probe
 
 A native SwiftUI research prototype for testing what an iOS app can do from inside
 the same iPhone. It is **not** a Mac/Xcode emulator.
@@ -54,6 +54,8 @@ the same iPhone. It is **not** a Mac/Xcode emulator.
   seconds and post notifications via notification_proxy
 - **os_log capture**: stream structured os_log entries (optionally filtered by
   PID) via os_trace_relay
+- **Energy monitoring**: per-process energy usage via DVT energy monitor
+- **DVT hardware/network info**: hardware and network details via DVT device info
 - Capability report with explicit limitations
 - In-app event log
 

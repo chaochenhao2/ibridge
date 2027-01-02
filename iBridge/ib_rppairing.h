@@ -98,6 +98,8 @@ int32_t ib_device_notifications(int32_t duration_ms, int32_t max_events,
 int32_t ib_device_post_notification(const char *name, char **error);
 int32_t ib_device_oslog(int32_t pid, int32_t duration_ms, int32_t max_lines,
                         char **out_json, char **error);
+int32_t ib_device_energy_monitor(char **out_json, char **error);
+int32_t ib_device_dvt_info(char **out_json, char **error);
 int32_t ib_device_crash_list(char **out_json, char **error);
 int32_t ib_device_crash_read(const char *name, uint8_t **out_data, size_t *out_len, char **error);
 int32_t ib_device_crash_delete(const char *name, char **error);

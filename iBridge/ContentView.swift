@@ -687,6 +687,34 @@ struct ContentView: View {
                                 .frame(maxHeight: 220)
                             }
                         }
+                        DisclosureGroup("能耗监控（DVT）") {
+                            Button("采样各进程能耗") { deviceControl.monitorEnergy() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.energyMonitorText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.energyMonitorText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                            }
+                        }
+                        DisclosureGroup("DVT 硬件与网络信息") {
+                            Button("读取硬件/网络信息") { deviceControl.loadDVTInfo() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.dvtInfoText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.dvtInfoText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 260)
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -823,7 +851,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.19").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.20").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
