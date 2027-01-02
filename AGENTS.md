@@ -57,6 +57,6 @@ See `README.md` for scope and limitations.
 - Pairing file persists at `Application Support/iBridge/rppairing.plist`; `OnDevicePairing.init` reloads it on launch (device name in `UserDefaults` key `ibridge.pairedDeviceName`). Uninstalling the app deletes the container and the pairing file.
 - CI builds unsigned device app (`-configuration Release -sdk iphoneos`), verifies plist with python3/plistlib, uploads zip artifact.
 - `release` job runs on push to `main` / workflow_dispatch after both builds: creates/updates GitHub Release tag `v<CFBundleShortVersionString>-<run_number>` and attaches `iBridge-unsigned-device.zip` + `iBridge-simulator-app.zip` (needs `contents: write`, `actions: read`).
-- `device` job has `needs: simulator` because only one macOS runner is available; running both in parallel makes the device job queue and get cancelled after 15 minutes.
+- `device` job has `needs: simulator` because only one macOS runner is available; running both in parallel makes the device job queue and get cancelled after 15 minutes. If the device job is cancelled while queued, push a new commit (or re-run from the Actions UI) to rebuild.
 - Workflow uses macOS runner; cannot test on device locally. Push to `main` triggers CI.
 - Git remote uses gh-proxy: `https://gh-proxy.org/https://github.com/chaochenhao2/ibridge.git`.
