@@ -110,6 +110,7 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var pcapInfo = ""
     @Published private(set) var pcapURL: URL?
     @Published private(set) var installProgress: Int?
+    @Published private(set) var networkMonitorText = ""
     @Published private(set) var diagnosticsText = ""
     @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
@@ -1931,6 +1932,89 @@ final class DeviceControl: ObservableObject {
         pcapURL = url
         pcapInfo = "已捕获 \(packets) 个数据包，共 \(data.count) 字节"
         lastMessage = pcapInfo
+        log(lastMessage)
+    }
+
+    func enterRecovery() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在请求进入恢复模式…"
+        log("正在请求进入恢复模式")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_enter_recovery(&failure)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishRecovery(status: status, error: errorText)
+            }
+        }
+    }
+
+    private func finishRecovery(status: Int32, error: String?) {
+        busy = false
+        if status == 0 {
+            lastMessage = "已请求进入恢复模式"
+            log(lastMessage)
+            deviceConnected = false
+            infoText = "未连接（恢复模式）"
+        } else {
+            lastMessage = error ?? "进入恢复模式失败"
+            log(lastMessage)
+        }
+    }
+
+    func monitorNetwork() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在监控网络 5 秒…"
+        log("开始网络监控 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_network_monitor(5000, 300, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishNetworkMonitor(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishNetworkMonitor(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            lastMessage = error ?? "网络监控失败"
+            log(lastMessage)
+            return
+        }
+        let lines = list.map { item -> String in
+            let kind = item["kind"] as? String ?? "unknown"
+            switch kind {
+            case "interface":
+                let name = item["name"] as? String ?? "-"
+                let index = item["index"] as? Int ?? 0
+                return "[接口] \(name) #\(index)"
+            case "connection":
+                let pid = item["pid"] as? Int ?? 0
+                let local = item["local"] as? String ?? "-"
+                let remote = item["remote"] as? String ?? "-"
+                let serial = item["serial"] as? Int ?? 0
+                return "[连接] pid=\(pid) \(local) -> \(remote) #\(serial)"
+            case "update":
+                let connection = item["connection"] as? Int ?? 0
+                let rxBytes = item["rx_bytes"] as? Int ?? 0
+                let rxPackets = item["rx_packets"] as? Int ?? 0
+                let txBytes = item["tx_bytes"] as? Int ?? 0
+                let txPackets = item["tx_packets"] as? Int ?? 0
+                return "[流量] #\(connection) 收 \(rxBytes)B/\(rxPackets)包 发 \(txBytes)B/\(txPackets)包"
+            default:
+                let type = item["type"] as? Int ?? 0
+                return "[其他] 类型 \(type)"
+            }
+        }
+        networkMonitorText = lines.isEmpty ? "未捕获到网络事件" : lines.joined(separator: "\n")
+        lastMessage = "已捕获 \(list.count) 条网络事件"
         log(lastMessage)
     }
 

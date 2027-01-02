@@ -26,6 +26,7 @@ use idevice::house_arrest::HouseArrestClient;
 use idevice::misagent::MisagentClient;
 use idevice::pcapd::PcapdClient;
 use idevice::dvt::location_simulation::LocationSimulationClient;
+use idevice::dvt::network_monitor::{NetworkEvent, NetworkMonitorClient};
 use idevice::dvt::process_control::ProcessControlClient;
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
@@ -2491,6 +2492,108 @@ pub extern "C" fn ib_device_pcap_capture(
                     *out_data = Box::into_raw(boxed) as *mut u8;
                 }
             }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_enter_recovery(error: *mut *mut c_char) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut lockdown = session
+            .handshake
+            .connect::<LockdownClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 lockdown 失败：{e}"))?;
+        lockdown
+            .enter_recovery()
+            .await
+            .map_err(|e| format!("进入恢复模式失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn network_event_json(event: NetworkEvent) -> Value {
+    match event {
+        NetworkEvent::InterfaceDetection(e) => json!({
+            "kind": "interface",
+            "index": e.interface_index,
+            "name": e.name,
+        }),
+        NetworkEvent::ConnectionDetection(e) => json!({
+            "kind": "connection",
+            "pid": e.pid,
+            "serial": e.serial_number,
+            "local": e.local_address.map(|a| format!("{}:{}", a.addr, a.port)),
+            "remote": e.remote_address.map(|a| format!("{}:{}", a.addr, a.port)),
+            "recv_buffer_size": e.recv_buffer_size,
+            "recv_buffer_used": e.recv_buffer_used,
+        }),
+        NetworkEvent::ConnectionUpdate(e) => json!({
+            "kind": "update",
+            "connection": e.connection_serial,
+            "rx_packets": e.rx_packets,
+            "rx_bytes": e.rx_bytes,
+            "tx_packets": e.tx_packets,
+            "tx_bytes": e.tx_bytes,
+        }),
+        NetworkEvent::Unknown(kind) => json!({"kind": "unknown", "type": kind}),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_network_monitor(
+    duration_ms: i32,
+    max_events: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(500, 60000) as u64);
+    let max_events = max_events.clamp(1, 2000) as usize;
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut remote = session
+            .handshake
+            .connect::<RemoteServerClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 DVT 服务失败：{e}"))?;
+        let mut monitor = NetworkMonitorClient::new(&mut remote)
+            .await
+            .map_err(|e| format!("打开网络监控通道失败：{e}"))?;
+        monitor
+            .start_monitoring()
+            .await
+            .map_err(|e| format!("启动网络监控失败：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut events = Vec::new();
+        while events.len() < max_events {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left.min(Duration::from_millis(800)), monitor.next_event())
+                .await
+            {
+                Ok(Ok(event)) => events.push(network_event_json(event)),
+                _ => break,
+            }
+        }
+        let _ = monitor.stop_monitoring().await;
+        Ok((session, Value::Array(events)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
             0
         }
         Err(message) => {

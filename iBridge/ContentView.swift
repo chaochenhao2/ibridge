@@ -244,6 +244,7 @@ struct ContentView: View {
                         }
                         Button("重启设备", role: .destructive) { powerAction = "restart" }
                         Button("关机", role: .destructive) { powerAction = "shutdown" }
+                        Button("进入恢复模式", role: .destructive) { powerAction = "recovery" }
                         if !deviceControl.infoText.isEmpty {
                             Text(deviceControl.infoText)
                                 .font(.caption)
@@ -601,6 +602,20 @@ struct ContentView: View {
                                 }
                             }
                         }
+                        DisclosureGroup("网络监控（DVT）") {
+                            Button("监控网络连接 5 秒") { deviceControl.monitorNetwork() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.networkMonitorText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.networkMonitorText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 200)
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -737,7 +752,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.15").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.16").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -826,14 +841,18 @@ struct ContentView: View {
             titleVisibility: .visible
         ) {
             if let action = powerAction {
-                Button(action == "restart" ? "确认重启设备" : "确认关机", role: .destructive) {
-                    deviceControl.power(action)
+                Button(action == "restart" ? "确认重启设备" : (action == "shutdown" ? "确认关机" : "确认进入恢复模式"), role: .destructive) {
+                    if action == "recovery" {
+                        deviceControl.enterRecovery()
+                    } else {
+                        deviceControl.power(action)
+                    }
                     powerAction = nil
                 }
             }
             Button("取消", role: .cancel) { powerAction = nil }
         } message: {
-            Text("该操作会立即中断 iPhone 当前运行。")
+            Text(powerAction == "recovery" ? "设备将重启进入恢复模式，需要连接电脑才能退出。" : "该操作会立即中断 iPhone 当前运行。")
         }
     }
 

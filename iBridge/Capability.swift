@@ -33,6 +33,6 @@ struct Capability: Identifiable {
         .init(name: "静默安装任意 IPA", detail: "配对后可经 installation_proxy 安装 IPA，支持 Apple ID 签名后安装。", status: .available),
         .init(name: "全局触摸注入", detail: "通过配对后的 UniversalHid 通道向设备注入触摸与拖动。", status: .available),
         .init(name: "读取全系统日志", detail: "通过 syslog_relay 读取并轮询设备系统日志。", status: .available),
-        .init(name: "开发者服务", detail: "配对后可访问 HID、DVT 定位、诊断、备份恢复、调试代理（debug_proxy）与 JIT 附加、崩溃日志、描述文件、应用容器、网络抓包、实时画面等开发者服务。", status: .available)
+        .init(name: "开发者服务", detail: "配对后可访问 HID、DVT 定位/网络监控、诊断、备份恢复、调试代理（debug_proxy）与 JIT 附加/启动、崩溃日志、描述文件、应用容器、网络抓包、进入恢复模式、实时画面等开发者服务。", status: .available)
     ]
 }

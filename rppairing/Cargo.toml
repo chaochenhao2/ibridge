@@ -36,6 +36,7 @@ idevice = { version = "=0.1.68", default-features = false, features = [
   "house_arrest",
   "misagent",
   "pcapd",
+  "network_monitor",
 ] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "time"] }
 serde_json = "1"
