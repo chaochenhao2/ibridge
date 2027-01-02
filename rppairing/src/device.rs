@@ -23,9 +23,9 @@ use idevice::core_device::display_stream::{
     RtpPacket,
 };
 use idevice::core_device::{
-    AppServiceClient, ButtonState, DiagnostisServiceClient, IndigoHidClient,
-    OrientationServiceClient, PasteboardServiceClient, RotationDirection,
-    UniversalHidServiceClient,
+    AppServiceClient, ButtonState, ConfigurationServiceClient, DiagnostisServiceClient,
+    IndigoHidClient, OrientationServiceClient, PasteboardServiceClient, RotationDirection,
+    UniversalHidServiceClient, UserInterfaceStyle,
 };
 use idevice::crashreportcopymobile::CrashReportCopyMobileClient;
 use idevice::house_arrest::HouseArrestClient;
@@ -3255,6 +3255,253 @@ pub extern "C" fn ib_device_dvt_info(
             string_out(out_json, value.to_string());
             0
         }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_config_get(
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut config = session
+            .handshake
+            .connect::<ConfigurationServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接设备配置服务失败：{e}"))?;
+        let style = config
+            .get_user_interface_style()
+            .await
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let text_size = config.get_device_text_size().await.unwrap_or_default();
+        let reduce_motion = config.get_reduce_motion().await.unwrap_or(false);
+        let show_borders = config.get_show_borders().await.unwrap_or(false);
+        let reduce_transparency = config.get_reduce_transparency().await.unwrap_or(false);
+        let color_filter = config
+            .get_color_filter()
+            .await
+            .ok()
+            .map(|f| {
+                json!({
+                    "enabled": f.enabled,
+                    "type": f.filter_type,
+                    "intensity": f.intensity,
+                })
+            })
+            .unwrap_or(Value::Null);
+        Ok((
+            session,
+            json!({
+                "ui_style": style,
+                "text_size": text_size,
+                "reduce_motion": reduce_motion,
+                "show_borders": show_borders,
+                "reduce_transparency": reduce_transparency,
+                "color_filter": color_filter,
+            }),
+        ))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+fn parse_switch(value: &str) -> Option<bool> {
+    match value.trim().to_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_config_set(
+    key: *const c_char,
+    value: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let key = crate::req_str(key).unwrap_or("").trim().to_lowercase();
+    let value = crate::req_str(value).unwrap_or("").trim().to_string();
+    if key.is_empty() {
+        error_out(error, "配置项为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut config = session
+            .handshake
+            .connect::<ConfigurationServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接设备配置服务失败：{e}"))?;
+        match key.as_str() {
+            "appearance" => {
+                let style = match value.to_lowercase().as_str() {
+                    "light" => UserInterfaceStyle::Light,
+                    "dark" => UserInterfaceStyle::Dark,
+                    other => return Err(format!("未知外观：{other}（应为 light 或 dark）")),
+                };
+                config
+                    .set_user_interface_style(style)
+                    .await
+                    .map_err(|e| format!("设置外观失败：{e}"))?;
+            }
+            "text_size" => {
+                if value.is_empty() {
+                    return Err("文字大小为空".to_string());
+                }
+                config
+                    .set_device_text_size(&value)
+                    .await
+                    .map_err(|e| format!("设置文字大小失败：{e}"))?;
+            }
+            "reduce_motion" => {
+                let enabled = parse_switch(&value).ok_or_else(|| "无效开关值".to_string())?;
+                config
+                    .set_reduce_motion(enabled)
+                    .await
+                    .map_err(|e| format!("设置减少动态效果失败：{e}"))?;
+            }
+            "increase_contrast" => {
+                let enabled = parse_switch(&value).ok_or_else(|| "无效开关值".to_string())?;
+                config
+                    .set_increase_contrast(enabled)
+                    .await
+                    .map_err(|e| format!("设置增强对比度失败：{e}"))?;
+            }
+            "reduce_transparency" => {
+                let enabled = parse_switch(&value).ok_or_else(|| "无效开关值".to_string())?;
+                config
+                    .set_reduce_transparency(enabled)
+                    .await
+                    .map_err(|e| format!("设置降低透明度失败：{e}"))?;
+            }
+            "show_borders" => {
+                let enabled = parse_switch(&value).ok_or_else(|| "无效开关值".to_string())?;
+                config
+                    .set_show_borders(enabled)
+                    .await
+                    .map_err(|e| format!("设置布局边框失败：{e}"))?;
+            }
+            "liquid_glass_opacity" => {
+                let opacity: f32 = value
+                    .parse()
+                    .map_err(|_| "无效透明度数值（0~1）".to_string())?;
+                config
+                    .set_liquid_glass_opacity(opacity)
+                    .await
+                    .map_err(|e| format!("设置液态玻璃透明度失败：{e}"))?;
+            }
+            "color_filter" => {
+                let lower = value.to_lowercase();
+                if value.is_empty() || lower == "off" || lower == "0" || lower == "false" {
+                    config
+                        .set_color_filter(false, None, None)
+                        .await
+                        .map_err(|e| format!("关闭颜色滤镜失败：{e}"))?;
+                } else {
+                    let mut parts = value.splitn(2, ',');
+                    let name = parts.next().unwrap_or("").trim();
+                    let intensity = parts
+                        .next()
+                        .and_then(|v| v.trim().parse::<f32>().ok());
+                    if name.is_empty() {
+                        return Err("颜色滤镜名称为空".to_string());
+                    }
+                    config
+                        .set_color_filter(true, Some(name), intensity)
+                        .await
+                        .map_err(|e| format!("设置颜色滤镜失败：{e}"))?;
+                }
+            }
+            other => return Err(format!("未知配置项：{other}")),
+        }
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_wallpaper(
+    kind: *const c_char,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    let kind = crate::req_str(kind).unwrap_or("home").trim().to_lowercase();
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut service = session
+            .handshake
+            .connect::<SpringBoardServicesClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 SpringBoard 服务失败：{e}"))?;
+        let data = if kind == "lock" || kind == "lockscreen" {
+            service.get_lock_screen_wallpaper_preview_pngdata().await
+        } else {
+            service.get_home_screen_wallpaper_preview_pngdata().await
+        }
+        .map_err(|e| format!("获取壁纸失败：{e}"))?;
+        Ok((session, data))
+    }));
+    match result {
+        Ok(data) => {
+            let boxed = data.into_boxed_slice();
+            if !out_len.is_null() {
+                unsafe {
+                    *out_len = boxed.len();
+                }
+            }
+            if !out_data.is_null() {
+                unsafe {
+                    *out_data = Box::into_raw(boxed) as *mut u8;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_set_name(name: *const c_char, error: *mut *mut c_char) -> i32 {
+    let name = crate::req_str(name).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        error_out(error, "设备名称为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut lockdown = session
+            .handshake
+            .connect::<LockdownClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 lockdown 失败：{e}"))?;
+        lockdown
+            .set_value("DeviceName", plist::Value::String(name), None)
+            .await
+            .map_err(|e| format!("修改设备名称失败：{e}"))?;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
         Err(message) => {
             error_out(error, message);
             1

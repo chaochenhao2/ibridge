@@ -715,6 +715,85 @@ struct ContentView: View {
                                 .frame(maxHeight: 260)
                             }
                         }
+                        DisclosureGroup("设备配置与外观") {
+                            Button("读取当前配置") { deviceControl.loadDeviceConfig() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.deviceConfigText.isEmpty {
+                                Text(deviceControl.deviceConfigText)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            HStack {
+                                Button("浅色模式") { deviceControl.setDeviceConfig("appearance", "light") }
+                                Button("深色模式") { deviceControl.setDeviceConfig("appearance", "dark") }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            TextField("文字大小（如 medium / large / xxxLarge）", text: $deviceControl.deviceTextSize)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("设置文字大小") {
+                                deviceControl.setDeviceConfig("text_size", deviceControl.deviceTextSize)
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("减少动态效果").font(.caption2)
+                                    Button("开") { deviceControl.setDeviceConfig("reduce_motion", "on") }
+                                    Button("关") { deviceControl.setDeviceConfig("reduce_motion", "off") }
+                                }
+                                HStack {
+                                    Text("增强对比度").font(.caption2)
+                                    Button("开") { deviceControl.setDeviceConfig("increase_contrast", "on") }
+                                    Button("关") { deviceControl.setDeviceConfig("increase_contrast", "off") }
+                                }
+                                HStack {
+                                    Text("降低透明度").font(.caption2)
+                                    Button("开") { deviceControl.setDeviceConfig("reduce_transparency", "on") }
+                                    Button("关") { deviceControl.setDeviceConfig("reduce_transparency", "off") }
+                                }
+                                HStack {
+                                    Text("布局边框").font(.caption2)
+                                    Button("开") { deviceControl.setDeviceConfig("show_borders", "on") }
+                                    Button("关") { deviceControl.setDeviceConfig("show_borders", "off") }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption2)
+                            TextField("颜色滤镜（如 Protanopia，留空关闭）", text: $deviceControl.colorFilterName)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("应用颜色滤镜") {
+                                deviceControl.setDeviceConfig("color_filter", deviceControl.colorFilterName)
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            HStack {
+                                Button("主屏幕壁纸预览") { deviceControl.loadWallpaper("home") }
+                                Button("锁屏壁纸预览") { deviceControl.loadWallpaper("lock") }
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            if let wallpaper = deviceControl.wallpaperImage {
+                                Image(uiImage: wallpaper)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxHeight: 240)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            TextField("新设备名称", text: $deviceControl.newDeviceName)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("修改设备名称") { deviceControl.setDeviceName() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -851,7 +930,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.20").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.21").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }

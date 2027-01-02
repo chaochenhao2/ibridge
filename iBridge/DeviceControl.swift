@@ -355,6 +355,11 @@ final class DeviceControl: ObservableObject {
     @Published var oslogPID = ""
     @Published private(set) var energyMonitorText = ""
     @Published private(set) var dvtInfoText = ""
+    @Published private(set) var deviceConfigText = ""
+    @Published var deviceTextSize = "large"
+    @Published var colorFilterName = ""
+    @Published var newDeviceName = ""
+    @Published private(set) var wallpaperImage: UIImage?
     @Published private(set) var displayStreaming = false
     @Published private(set) var displayFrames = 0
     @Published private(set) var displayStatus = ""
@@ -2560,6 +2565,126 @@ final class DeviceControl: ObservableObject {
         dvtInfoText = render("硬件信息", dict["hardware"]) + "\n\n" + render("网络信息", dict["network"])
         lastMessage = "已读取 DVT 硬件/网络信息"
         log(lastMessage)
+    }
+
+    func loadDeviceConfig() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_config_get(&json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDeviceConfig(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishDeviceConfig(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            lastMessage = error ?? "读取设备配置失败"
+            log(lastMessage)
+            return
+        }
+        let style = dict["ui_style"] as? String ?? "-"
+        let textSize = dict["text_size"] as? String ?? "-"
+        let reduceMotion = (dict["reduce_motion"] as? Bool) ?? false
+        let showBorders = (dict["show_borders"] as? Bool) ?? false
+        let reduceTransparency = (dict["reduce_transparency"] as? Bool) ?? false
+        var filterText = "关闭"
+        if let filter = dict["color_filter"] as? [String: Any] {
+            let enabled = (filter["enabled"] as? Bool) ?? false
+            if enabled {
+                let name = filter["type"] as? String ?? "-"
+                let intensity = (filter["intensity"] as? NSNumber)?.doubleValue
+                filterText = "开启 \(name)" + (intensity.map { String(format: " 强度 %.2f", $0) } ?? "")
+            }
+        }
+        deviceConfigText = """
+        外观：\(style)
+        文字大小：\(textSize)
+        减少动态效果：\(reduceMotion ? "开" : "关")
+        增强对比度：（需重新读取或手动设置）
+        降低透明度：\(reduceTransparency ? "开" : "关")
+        布局边框：\(showBorders ? "开" : "关")
+        颜色滤镜：\(filterText)
+        """
+        if textSize != "-" {
+            deviceTextSize = textSize
+        }
+        lastMessage = "已读取设备配置"
+        log(lastMessage)
+    }
+
+    func setDeviceConfig(_ key: String, _ value: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = key.withCString { keyPtr in
+                value.withCString { valuePtr in
+                    ib_device_config_set(keyPtr, valuePtr, &failure)
+                }
+            }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "设置 \(key)", detail: value, error: errorText)
+            }
+        }
+    }
+
+    func loadWallpaper(_ kind: String) {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = kind.withCString { ib_device_wallpaper($0, &bytes, &length, &failure) }
+            var data: Data?
+            if status == 0, let bytes, length > 0 {
+                data = Data(bytes: bytes, count: length)
+            }
+            ib_device_free_bytes(bytes, length)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishWallpaper(status: status, data: data, error: errorText)
+            }
+        }
+    }
+
+    private func finishWallpaper(status: Int32, data: Data?, error: String?) {
+        busy = false
+        guard status == 0, let data, let image = UIImage(data: data) else {
+            lastMessage = error ?? "获取壁纸失败"
+            log(lastMessage)
+            return
+        }
+        wallpaperImage = image
+        lastMessage = "已获取壁纸（\(data.count) 字节）"
+        log(lastMessage)
+    }
+
+    func setDeviceName() {
+        guard deviceConnected, !busy else { return }
+        let name = newDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            lastMessage = "请输入新设备名称"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = name.withCString { ib_device_set_name($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "修改设备名称", detail: name, error: errorText)
+            }
+        }
     }
 
     func power(_ action: String) {
