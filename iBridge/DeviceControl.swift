@@ -74,6 +74,26 @@ private func ibDisplayFrameCallback(_ context: UnsafeMutableRawPointer?, _ data:
     DisplayStreamBridge.shared.handle(frame)
 }
 
+private let ibDisplayCIContext = CIContext()
+
+private func ibDecompressionOutputCallback(
+    _ decompressionOutputRefCon: UnsafeMutableRawPointer?,
+    _ sourceFrameRefCon: UnsafeMutableRawPointer?,
+    _ status: OSStatus,
+    _ infoFlags: VTDecodeInfoFlags,
+    _ imageBuffer: CVImageBuffer?,
+    _ presentationTimeStamp: CMTime,
+    _ presentationDuration: CMTime
+) {
+    guard status == noErr, let imageBuffer else { return }
+    let ciImage = CIImage(cvImageBuffer: imageBuffer)
+    guard let cgImage = ibDisplayCIContext.createCGImage(ciImage, from: ciImage.extent) else { return }
+    let image = UIImage(cgImage: cgImage)
+    Task { @MainActor in
+        DeviceControl.shared.finishDisplayFrame(image)
+    }
+}
+
 /// Decodes Annex-B HEVC frames from the CoreDevice display stream with VideoToolbox.
 private final class HevcFrameDecoder {
     private var formatDescription: CMFormatDescription?
@@ -81,7 +101,6 @@ private final class HevcFrameDecoder {
     private var vps: Data?
     private var sps: Data?
     private var pps: Data?
-    private let ciContext = CIContext()
 
     func reset() {
         if let session {
@@ -152,13 +171,17 @@ private final class HevcFrameDecoder {
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
         ]
+        var record = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: ibDecompressionOutputCallback,
+            decompressionOutputRefCon: nil
+        )
         var newSession: VTDecompressionSession?
         let createStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: formatDesc,
             decoderSpecification: nil,
             imageBufferAttributes: attrs as CFDictionary,
-            outputCallback: nil,
+            outputCallback: &record,
             decompressionSessionOut: &newSession
         )
         if createStatus == noErr {
@@ -211,16 +234,14 @@ private final class HevcFrameDecoder {
             sampleBufferOut: &sampleBuffer
         )
         guard sampleStatus == noErr, let sampleBuffer else { return }
-        let context = ciContext
-        _ = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [], frameOptions: [], frameRefcon: nil, infoFlagsOut: nil) { status, _, imageBuffer, _, _ in
-            guard status == noErr, let imageBuffer else { return }
-            let ciImage = CIImage(cvPixelBuffer: imageBuffer)
-            guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
-            let image = UIImage(cgImage: cgImage)
-            Task { @MainActor in
-                DeviceControl.shared.finishDisplayFrame(image)
-            }
-        }
+        _ = VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [],
+            frameOptions: nil,
+            frameRefcon: nil,
+            infoFlagsOut: nil
+        )
     }
 
     private static func splitAnnexB(_ data: Data) -> [Data] {
