@@ -238,7 +238,6 @@ private final class HevcFrameDecoder {
             session,
             sampleBuffer: sampleBuffer,
             flags: [],
-            frameOptions: nil,
             frameRefcon: nil,
             infoFlagsOut: nil
         )
