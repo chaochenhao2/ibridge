@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
 import UIKit
+import VideoToolbox
+import CoreMedia
+import CoreVideo
+import CoreImage
 
 private final class TwoFactorBridge {
     static let shared = TwoFactorBridge()
@@ -64,6 +68,221 @@ private func ibInstallProgressCallback(_ context: UnsafeMutableRawPointer?, _ pe
     }
 }
 
+private func ibDisplayFrameCallback(_ context: UnsafeMutableRawPointer?, _ data: UnsafePointer<UInt8>?, _ len: Int) {
+    guard let data, len > 0 else { return }
+    let frame = Data(bytes: data, count: len)
+    DisplayStreamBridge.shared.handle(frame)
+}
+
+/// Decodes Annex-B HEVC frames from the CoreDevice display stream with VideoToolbox.
+private final class HevcFrameDecoder {
+    private var formatDescription: CMFormatDescription?
+    private var session: VTDecompressionSession?
+    private var vps: Data?
+    private var sps: Data?
+    private var pps: Data?
+    private let ciContext = CIContext()
+
+    func reset() {
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+        }
+        session = nil
+        formatDescription = nil
+        vps = nil
+        sps = nil
+        pps = nil
+    }
+
+    func feed(_ data: Data) {
+        let nals = Self.splitAnnexB(data)
+        guard !nals.isEmpty else { return }
+        var vcl: [Data] = []
+        for nal in nals {
+            guard let first = nal.first else { continue }
+            let type = (first >> 1) & 0x3f
+            switch type {
+            case 32: vps = nal
+            case 33: sps = nal
+            case 34: pps = nal
+            default:
+                if type <= 31 || type == 39 || type == 40 {
+                    vcl.append(nal)
+                }
+            }
+        }
+        if session == nil || formatDescription == nil {
+            guard let vps, let sps, let pps else { return }
+            buildSession(vps: vps, sps: sps, pps: pps)
+        }
+        guard !vcl.isEmpty else { return }
+        decode(nals: vcl)
+    }
+
+    private func buildSession(vps: Data, sps: Data, pps: Data) {
+        var formatDesc: CMFormatDescription?
+        let status: OSStatus = vps.withUnsafeBytes { vpsRaw in
+            sps.withUnsafeBytes { spsRaw in
+                pps.withUnsafeBytes { ppsRaw in
+                    guard let vpsPtr = vpsRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let spsPtr = spsRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let ppsPtr = ppsRaw.bindMemory(to: UInt8.self).baseAddress else {
+                        return OSStatus(-1)
+                    }
+                    let pointers: [UnsafePointer<UInt8>] = [vpsPtr, spsPtr, ppsPtr]
+                    let sizes: [Int] = [vps.count, sps.count, pps.count]
+                    return pointers.withUnsafeBufferPointer { pointerBuf in
+                        sizes.withUnsafeBufferPointer { sizeBuf in
+                            CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                                allocator: kCFAllocatorDefault,
+                                parameterSetCount: pointers.count,
+                                parameterSetPointers: pointerBuf.baseAddress!,
+                                parameterSetSizes: sizeBuf.baseAddress!,
+                                nalUnitHeaderLength: 4,
+                                extensions: nil,
+                                formatDescriptionOut: &formatDesc
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        guard status == noErr, let formatDesc else { return }
+        formatDescription = formatDesc
+        let decoderSpec: [String: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true
+        ]
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ]
+        var newSession: VTDecompressionSession?
+        let createStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: formatDesc,
+            decoderSpecification: decoderSpec as CFDictionary,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &newSession
+        )
+        if createStatus == noErr {
+            session = newSession
+        }
+    }
+
+    private func decode(nals: [Data]) {
+        guard let formatDescription, let session else { return }
+        var payload = Data()
+        for nal in nals {
+            var length = UInt32(nal.count).bigEndian
+            withUnsafeBytes(of: &length) { payload.append(contentsOf: $0) }
+            payload.append(nal)
+        }
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: payload.count,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: payload.count,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else { return }
+        payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            _ = CMBlockBufferReplaceDataBytes(
+                with: base,
+                blockBuffer: blockBuffer,
+                offsetIntoDestination: 0,
+                dataLength: payload.count
+            )
+        }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
+        var sampleSize = payload.count
+        var sampleBuffer: CMSampleBuffer?
+        let sampleStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: formatDescription,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard sampleStatus == noErr, let sampleBuffer else { return }
+        let context = ciContext
+        _ = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [], frameRefcon: nil, infoFlagsOut: nil) { status, _, imageBuffer, _, _ in
+            guard status == noErr, let imageBuffer else { return }
+            let ciImage = CIImage(cvPixelBuffer: imageBuffer)
+            guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
+            let image = UIImage(cgImage: cgImage)
+            Task { @MainActor in
+                DeviceControl.shared.finishDisplayFrame(image)
+            }
+        }
+    }
+
+    private static func splitAnnexB(_ data: Data) -> [Data] {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 4 else { return [] }
+        var starts: [Int] = []
+        var i = 0
+        while i + 3 < bytes.count {
+            if bytes[i] == 0 && bytes[i + 1] == 0 {
+                if bytes[i + 2] == 1 {
+                    starts.append(i + 3)
+                    i += 3
+                    continue
+                }
+                if bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                    starts.append(i + 4)
+                    i += 4
+                    continue
+                }
+            }
+            i += 1
+        }
+        guard !starts.isEmpty else { return [] }
+        var nals: [Data] = []
+        for (index, start) in starts.enumerated() {
+            var end = bytes.count
+            if index + 1 < starts.count {
+                var next = starts[index + 1] - 3
+                if next >= 1 && bytes[next - 1] == 0 {
+                    next -= 1
+                }
+                end = next
+            }
+            if end > start {
+                nals.append(Data(bytes[start..<end]))
+            }
+        }
+        return nals
+    }
+}
+
+private final class DisplayStreamBridge {
+    static let shared = DisplayStreamBridge()
+    private let queue = DispatchQueue(label: "ibridge.display.decode")
+    private let decoder = HevcFrameDecoder()
+
+    func handle(_ frame: Data) {
+        queue.async { [decoder] in
+            decoder.feed(frame)
+        }
+    }
+
+    func reset() {
+        queue.async { [decoder] in
+            decoder.reset()
+        }
+    }
+}
+
 /// Computer-mode control: loopback VPN + RPPairing tunnel + RSD services.
 @MainActor
 final class DeviceControl: ObservableObject {
@@ -111,6 +330,9 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var pcapURL: URL?
     @Published private(set) var installProgress: Int?
     @Published private(set) var networkMonitorText = ""
+    @Published private(set) var displayStreaming = false
+    @Published private(set) var displayFrames = 0
+    @Published private(set) var displayStatus = ""
     @Published private(set) var diagnosticsText = ""
     @Published private(set) var appIcon: UIImage?
     @Published private(set) var screenshot: UIImage?
@@ -296,6 +518,9 @@ final class DeviceControl: ObservableObject {
     func disconnect() {
         stopSyslogStream()
         stopLiveScreen()
+        ib_device_display_stop()
+        displayStreaming = false
+        displayStatus = ""
         ib_device_debug_disconnect()
         ib_device_disconnect()
         deviceConnected = false
@@ -1414,7 +1639,7 @@ final class DeviceControl: ObservableObject {
             stopLiveScreen()
             return
         }
-        guard deviceConnected else { return }
+        guard deviceConnected, !displayStreaming else { return }
         liveScreen = true
         liveScreenTimer?.invalidate()
         liveScreenTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -1460,6 +1685,59 @@ final class DeviceControl: ObservableObject {
         if let data, let image = UIImage(data: data) {
             screenshot = image
         }
+    }
+
+    func toggleDisplayStream() {
+        if displayStreaming {
+            stopDisplayStream()
+            return
+        }
+        guard deviceConnected, !busy else { return }
+        if liveScreen {
+            stopLiveScreen()
+        }
+        busy = true
+        displayStreaming = true
+        displayFrames = 0
+        displayStatus = "正在协商屏幕流…"
+        log("开始屏幕镜像")
+        DisplayStreamBridge.shared.reset()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_display_start(ibDisplayFrameCallback, nil, 1, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishDisplayStream(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    func stopDisplayStream() {
+        guard displayStreaming else { return }
+        ib_device_display_stop()
+        displayStatus = "正在停止屏幕镜像…"
+    }
+
+    func finishDisplayFrame(_ image: UIImage) {
+        screenshot = image
+        displayFrames += 1
+        displayStatus = "屏幕镜像中，已接收 \(displayFrames) 帧"
+    }
+
+    private func finishDisplayStream(status: Int32, json: String?, error: String?) {
+        busy = false
+        displayStreaming = false
+        if status == 0 {
+            displayStatus = "屏幕镜像已结束" + (json.map { "：\($0)" } ?? "")
+            lastMessage = "屏幕镜像已结束"
+        } else {
+            displayStatus = error ?? "屏幕镜像失败"
+            lastMessage = displayStatus
+        }
+        log(lastMessage)
+        DisplayStreamBridge.shared.reset()
     }
 
     func debugConnect() {

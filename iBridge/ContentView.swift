@@ -206,7 +206,7 @@ struct ContentView: View {
                             deviceControl.disconnect()
                         }
                     }
-                    if deviceControl.busy {
+                    if deviceControl.busy && !deviceControl.displayStreaming {
                         ProgressView()
                     }
                     if let progress = deviceControl.installProgress {
@@ -223,6 +223,14 @@ struct ContentView: View {
                         Button("截取屏幕") { deviceControl.takeScreenshot() }
                         Button(deviceControl.liveScreen ? "停止实时画面" : "开始实时画面") {
                             deviceControl.toggleLiveScreen()
+                        }
+                        Button(deviceControl.displayStreaming ? "停止屏幕镜像" : "开始屏幕镜像（HEVC）") {
+                            deviceControl.toggleDisplayStream()
+                        }
+                        if !deviceControl.displayStatus.isEmpty {
+                            Text(deviceControl.displayStatus)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                         HStack {
                             Button("读取系统日志") { deviceControl.readSyslog() }
@@ -752,7 +760,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.16").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.17").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }

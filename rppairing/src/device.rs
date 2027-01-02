@@ -7,6 +7,7 @@
 use std::ffi::c_char;
 use std::net::IpAddr;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,11 @@ use idevice::remote_pairing::{
 use idevice::afc::opcode::AfcFopenMode;
 use idevice::afc::AfcClient;
 use futures_util::StreamExt;
+use idevice::core_device::display_stream::{
+    build_screen_audio_offer, build_screen_video_offer, build_start_audio_parameters,
+    build_start_video_parameters, CallInfoBlob, DisplayServiceClient, HevcDepacketizer,
+    RtpPacket,
+};
 use idevice::core_device::{
     AppServiceClient, ButtonState, DiagnostisServiceClient, IndigoHidClient,
     OrientationServiceClient, PasteboardServiceClient, RotationDirection,
@@ -55,6 +61,11 @@ struct DeviceSession {
 static SESSION: Mutex<Option<DeviceSession>> = Mutex::new(None);
 static DEBUG_SESSION: Mutex<Option<DebugProxyClient<Box<dyn ReadWrite>>>> = Mutex::new(None);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static DISPLAY_STOP: AtomicBool = AtomicBool::new(false);
+static DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DISPLAY_DISCARD: AtomicBool = AtomicBool::new(false);
+pub type IbFrameCallback =
+    Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>;
 
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
@@ -206,6 +217,8 @@ pub unsafe extern "C" fn ib_device_connect(
 
 #[no_mangle]
 pub extern "C" fn ib_device_disconnect() {
+    DISPLAY_STOP.store(true, Ordering::Relaxed);
+    DISPLAY_DISCARD.store(true, Ordering::Relaxed);
     if let Ok(mut slot) = SESSION.lock() {
         *slot = None;
     }
@@ -2600,6 +2613,168 @@ pub extern "C" fn ib_device_network_monitor(
             error_out(error, message);
             1
         }
+    }
+}
+
+async fn display_stream_session(
+    mut session: DeviceSession,
+    callback: IbFrameCallback,
+    context: *mut std::ffi::c_void,
+    display_id: i64,
+) -> (DeviceSession, Result<Value, String>) {
+    let outcome = async {
+        let mut display = session
+            .handshake
+            .connect::<DisplayServiceClient<Box<dyn ReadWrite>>>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接显示服务失败：{e}"))?;
+        let udp = session
+            .adapter
+            .bind_udp(0)
+            .await
+            .map_err(|e| format!("绑定回环 UDP 端口失败：{e}"))?;
+        let receiver_ip = session.adapter.host_ip().to_string();
+        let sender_ip = session.adapter.peer_ip().to_string();
+        let receiver_port = udp.local_port();
+        let sender_port = 0u16;
+        let call_id = uuid::Uuid::new_v4().to_string();
+        let mut call_bytes = [0u8; 4];
+        let _ = getrandom::getrandom(&mut call_bytes);
+        let call_info = CallInfoBlob {
+            call_id: u32::from_le_bytes(call_bytes),
+            client_version: 1,
+            device_type: "Mac".to_string(),
+            framework_version: "AVConference-2110.53".to_string(),
+            os_version: "macOS 15.0".to_string(),
+            device_name: Some("iBridge".to_string()),
+            audio_device_uid: None,
+        };
+        let client_session_id = uuid::Uuid::new_v4();
+
+        // Device Hub starts an audio stream first to establish the screen-sharing session.
+        if let Ok(audio_offer) = build_screen_audio_offer(&call_id, &call_info) {
+            let audio_params = build_start_audio_parameters(
+                &receiver_ip,
+                receiver_port,
+                &sender_ip,
+                sender_port,
+                audio_offer,
+                0,
+                client_session_id,
+            );
+            let _ = display.start_media_stream(audio_params).await;
+        }
+
+        let mut ssrc_bytes = [0u8; 4];
+        let _ = getrandom::getrandom(&mut ssrc_bytes);
+        let ssrc = u32::from_le_bytes(ssrc_bytes);
+        let video_offer = build_screen_video_offer(&call_id, &call_info, ssrc)
+            .map_err(|e| format!("构建视频协商失败：{e}"))?;
+        let video_params = build_start_video_parameters(
+            &receiver_ip,
+            receiver_port,
+            &sender_ip,
+            sender_port,
+            video_offer,
+            0,
+            display_id,
+            client_session_id,
+        );
+        display
+            .start_media_stream(video_params)
+            .await
+            .map_err(|e| format!("启动屏幕流失败：{e}"))?;
+
+        let mut depacketizer = HevcDepacketizer::new();
+        let mut frames = 0u64;
+        let mut bytes_total = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        loop {
+            if DISPLAY_STOP.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                break;
+            }
+            match tokio::time::timeout(Duration::from_millis(200), udp.recv()).await {
+                Ok(Ok(datagram)) => {
+                    if let Some(packet) = RtpPacket::parse(&datagram.data) {
+                        if packet.payload_type == 100 {
+                            depacketizer.push(
+                                packet.sequence_number,
+                                packet.timestamp,
+                                packet.payload,
+                            );
+                            let out = depacketizer.take_output();
+                            if !out.is_empty() {
+                                frames += 1;
+                                bytes_total += out.len() as u64;
+                                if let Some(callback) = callback {
+                                    unsafe { callback(context, out.as_ptr(), out.len()) };
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Err(_)) => break,
+                Err(_) => continue,
+            }
+        }
+        let _ = display.stop_media_stream().await;
+        Ok(json!({"frames": frames, "bytes": bytes_total}))
+    }
+    .await;
+    (session, outcome)
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_display_start(
+    callback: IbFrameCallback,
+    context: *mut std::ffi::c_void,
+    display_id: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    if DISPLAY_ACTIVE.swap(true, Ordering::SeqCst) {
+        error_out(error, "屏幕镜像已在运行");
+        return 1;
+    }
+    DISPLAY_STOP.store(false, Ordering::Relaxed);
+    DISPLAY_DISCARD.store(false, Ordering::Relaxed);
+    let session = SESSION.lock().ok().and_then(|mut slot| slot.take());
+    let Some(session) = session else {
+        DISPLAY_ACTIVE.store(false, Ordering::SeqCst);
+        error_out(error, "尚未连接设备");
+        return 1;
+    };
+    let (session, outcome) =
+        runtime().block_on(display_stream_session(session, callback, context, display_id as i64));
+    DISPLAY_ACTIVE.store(false, Ordering::SeqCst);
+    if !DISPLAY_DISCARD.swap(false, Ordering::SeqCst) {
+        if let Ok(mut slot) = SESSION.lock() {
+            *slot = Some(session);
+        }
+    }
+    match outcome {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_display_stop() {
+    DISPLAY_STOP.store(true, Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_display_active() -> i32 {
+    if DISPLAY_ACTIVE.load(Ordering::Relaxed) {
+        1
+    } else {
+        0
     }
 }
 

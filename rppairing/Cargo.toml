@@ -54,6 +54,7 @@ isideload = { version = "1.0.3", default-features = false, features = ["fs-stora
 rootcause = "0.13"
 serde = { version = "1", features = ["derive"] }
 futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 opt-level = "s"

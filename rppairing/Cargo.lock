@@ -1313,6 +1313,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "uuid",
  "x25519-dalek",
  "zip 2.6.1",
 ]

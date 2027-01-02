@@ -84,6 +84,11 @@ int32_t ib_device_jit_launch(const char *bundle_id, char **out_json, char **erro
 int32_t ib_device_enter_recovery(char **error);
 int32_t ib_device_network_monitor(int32_t duration_ms, int32_t max_events,
                                   char **out_json, char **error);
+typedef void (*IbFrameCallback)(void *context, const uint8_t *data, size_t len);
+int32_t ib_device_display_start(IbFrameCallback callback, void *context, int32_t display_id,
+                                char **out_json, char **error);
+void ib_device_display_stop(void);
+int32_t ib_device_display_active(void);
 int32_t ib_device_crash_list(char **out_json, char **error);
 int32_t ib_device_crash_read(const char *name, uint8_t **out_data, size_t *out_len, char **error);
 int32_t ib_device_crash_delete(const char *name, char **error);
