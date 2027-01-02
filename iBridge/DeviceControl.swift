@@ -149,9 +149,6 @@ private final class HevcFrameDecoder {
         }
         guard status == noErr, let formatDesc else { return }
         formatDescription = formatDesc
-        let decoderSpec: [String: Any] = [
-            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true
-        ]
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
         ]
@@ -159,7 +156,7 @@ private final class HevcFrameDecoder {
         let createStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: formatDesc,
-            decoderSpecification: decoderSpec as CFDictionary,
+            decoderSpecification: nil,
             imageBufferAttributes: attrs as CFDictionary,
             outputCallback: nil,
             decompressionSessionOut: &newSession
@@ -215,7 +212,7 @@ private final class HevcFrameDecoder {
         )
         guard sampleStatus == noErr, let sampleBuffer else { return }
         let context = ciContext
-        _ = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [], frameRefcon: nil, infoFlagsOut: nil) { status, _, imageBuffer, _, _ in
+        _ = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [], frameOptions: [], frameRefcon: nil, infoFlagsOut: nil) { status, _, imageBuffer, _, _ in
             guard status == noErr, let imageBuffer else { return }
             let ciImage = CIImage(cvPixelBuffer: imageBuffer)
             guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
