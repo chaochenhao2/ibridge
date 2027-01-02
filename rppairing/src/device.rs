@@ -40,6 +40,8 @@ use idevice::dvt::sysmontap::{SysmontapClient, SysmontapConfig, SysmontapSample}
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::mobile_image_mounter::ImageMounter;
 use idevice::mobilebackup2::{FsBackupDelegate, MobileBackup2Client};
+use idevice::notification_proxy::NotificationProxyClient;
+use idevice::os_trace_relay::{LogLevel, OsTraceRelayClient};
 use idevice::debug_proxy::{DebugProxyClient, DebugserverCommand};
 use idevice::diagnostics_relay::DiagnosticsRelayClient;
 use idevice::installation_proxy::InstallationProxyClient;
@@ -2969,6 +2971,180 @@ pub extern "C" fn ib_device_gpu_monitor(
         }
         let _ = graphics.stop_sampling().await;
         Ok((session, Value::Array(samples)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+const NOTIFICATION_NAMES: [&str; 10] = [
+    "com.apple.mobile.lockdown.device_name_changed",
+    "com.apple.mobile.lockdown.timezone_changed",
+    "com.apple.mobile.lockdown.disk_usage_changed",
+    "com.apple.mobile.application_installed",
+    "com.apple.mobile.application_uninstalled",
+    "com.apple.mobile.lockdown.trusted_host_attached",
+    "com.apple.mobile.lockdown.host_attached",
+    "com.apple.mobile.lockdown.host_detached",
+    "com.apple.mobile.lockdown.phone_number_changed",
+    "com.apple.mobile.lockdown.activation_state",
+];
+
+#[no_mangle]
+pub extern "C" fn ib_device_notifications(
+    duration_ms: i32,
+    max_events: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(500, 60000) as u64);
+    let max_events = max_events.clamp(1, 500) as usize;
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<NotificationProxyClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接通知服务失败：{e}"))?;
+        client
+            .observe_notifications(&NOTIFICATION_NAMES)
+            .await
+            .map_err(|e| format!("订阅设备通知失败：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut events: Vec<String> = Vec::new();
+        let mut consecutive_errors = 0;
+        while events.len() < max_events {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let wait_secs = left.as_secs().clamp(1, 5);
+            match client.receive_notification_with_timeout(wait_secs).await {
+                Ok(name) => {
+                    consecutive_errors = 0;
+                    events.push(name);
+                }
+                Err(_) => {
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 3 || Instant::now() >= deadline {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = client.shutdown().await;
+        Ok((session, json!(events)))
+    }));
+    match result {
+        Ok(value) => {
+            string_out(out_json, value.to_string());
+            0
+        }
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_post_notification(
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let name = crate::req_str(name).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        error_out(error, "通知名称为空");
+        return 1;
+    }
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let mut client = session
+            .handshake
+            .connect::<NotificationProxyClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接通知服务失败：{e}"))?;
+        client
+            .post_notification(name)
+            .await
+            .map_err(|e| format!("发送通知失败：{e}"))?;
+        let _ = client.shutdown().await;
+        Ok((session, ()))
+    }));
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            error_out(error, message);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ib_device_oslog(
+    pid: i32,
+    duration_ms: i32,
+    max_lines: i32,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let duration = Duration::from_millis(duration_ms.clamp(500, 30000) as u64);
+    let max_lines = max_lines.clamp(1, 2000) as usize;
+    let pid = if pid > 0 { Some(pid as u32) } else { None };
+    let result = runtime().block_on(with_session(|mut session| async move {
+        let client = session
+            .handshake
+            .connect::<OsTraceRelayClient>(&mut session.adapter)
+            .await
+            .map_err(|e| format!("连接 os_log 服务失败：{e}"))?;
+        let mut receiver = client
+            .start_trace(pid)
+            .await
+            .map_err(|e| format!("启动 os_log 流失败：{e}"))?;
+        let deadline = Instant::now() + duration;
+        let mut lines: Vec<String> = Vec::new();
+        while lines.len() < max_lines {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(
+                left.min(Duration::from_millis(800)),
+                receiver.next(),
+            )
+            .await
+            {
+                Ok(Ok(log)) => {
+                    let level = match log.level {
+                        LogLevel::Notice => "NOTICE",
+                        LogLevel::Info => "INFO",
+                        LogLevel::Debug => "DEBUG",
+                        LogLevel::Error => "ERROR",
+                        LogLevel::Fault => "FAULT",
+                    };
+                    let label = log
+                        .label
+                        .map(|l| format!(" [{}:{}]", l.subsystem, l.category))
+                        .unwrap_or_default();
+                    let filename = if log.filename.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", log.filename)
+                    };
+                    lines.push(format!(
+                        "{} {} {}({}){}{}: {}",
+                        log.timestamp, level, log.image_name, log.pid, label, filename, log.message
+                    ));
+                }
+                _ => break,
+            }
+        }
+        Ok((session, json!(lines)))
     }));
     match result {
         Ok(value) => {

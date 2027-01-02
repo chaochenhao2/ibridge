@@ -649,6 +649,44 @@ struct ContentView: View {
                                     .textSelection(.enabled)
                             }
                         }
+                        DisclosureGroup("设备通知（notification_proxy）") {
+                            Button("监听通知 5 秒") { deviceControl.monitorNotifications() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.notificationsText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.notificationsText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 180)
+                            }
+                            TextField("通知名称", text: $deviceControl.notificationName)
+                                .font(.system(.caption, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("发送通知") { deviceControl.postNotification() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                        }
+                        DisclosureGroup("os_log 日志（os_trace_relay）") {
+                            TextField("PID（留空为全部进程）", text: $deviceControl.oslogPID)
+                                .keyboardType(.numberPad)
+                                .font(.system(.caption, design: .monospaced))
+                            Button("采集 os_log 5 秒") { deviceControl.captureOslog() }
+                                .buttonStyle(.bordered)
+                                .font(.caption)
+                            if !deviceControl.oslogText.isEmpty {
+                                ScrollView {
+                                    Text(deviceControl.oslogText)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 220)
+                            }
+                        }
                         DisclosureGroup("模拟定位") {
                             HStack {
                                 TextField("纬度", text: $deviceControl.latitude)
@@ -785,7 +823,7 @@ struct ContentView: View {
             .navigationTitle("iBridge")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("0.18").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text("0.19").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
             }
         }

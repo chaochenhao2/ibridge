@@ -349,6 +349,10 @@ final class DeviceControl: ObservableObject {
     @Published private(set) var networkMonitorText = ""
     @Published private(set) var systemMonitorText = ""
     @Published private(set) var gpuMonitorText = ""
+    @Published private(set) var notificationsText = ""
+    @Published var notificationName = "com.apple.itunes-mobdev.syncWillStart"
+    @Published private(set) var oslogText = ""
+    @Published var oslogPID = ""
     @Published private(set) var displayStreaming = false
     @Published private(set) var displayFrames = 0
     @Published private(set) var displayStatus = ""
@@ -2397,6 +2401,85 @@ final class DeviceControl: ObservableObject {
             gpu, fps, alloc / 1_048_576.0, inUse / 1_048_576.0, driver / 1_048_576.0, recoveries
         )
         lastMessage = "GPU 监控完成（\(list.count) 个采样）"
+        log(lastMessage)
+    }
+
+    func monitorNotifications() {
+        guard deviceConnected, !busy else { return }
+        busy = true
+        lastMessage = "正在监听设备通知 5 秒…"
+        log("开始监听设备通知 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_notifications(5000, 100, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishNotifications(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishNotifications(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [String] else {
+            lastMessage = error ?? "监听设备通知失败"
+            log(lastMessage)
+            return
+        }
+        notificationsText = list.isEmpty ? "5 秒内没有收到通知" : list.joined(separator: "\n")
+        lastMessage = "收到 \(list.count) 条设备通知"
+        log(lastMessage)
+    }
+
+    func postNotification() {
+        guard deviceConnected, !busy else { return }
+        let name = notificationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            lastMessage = "请填写通知名称"
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = name.withCString { ib_device_post_notification($0, &failure) }
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishSimple(status: status, label: "发送设备通知", detail: name, error: errorText)
+            }
+        }
+    }
+
+    func captureOslog() {
+        guard deviceConnected, !busy else { return }
+        let pid = Int32(oslogPID.trimmingCharacters(in: .whitespaces)) ?? 0
+        busy = true
+        lastMessage = "正在采集 os_log 5 秒…"
+        log("开始采集 os_log 5 秒")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var json: UnsafeMutablePointer<CChar>?
+            var failure: UnsafeMutablePointer<CChar>?
+            let status = ib_device_oslog(pid, 5000, 200, &json, &failure)
+            let jsonText = Self.takeText(json)
+            let errorText = Self.errorText(failure)
+            Task { @MainActor in
+                DeviceControl.shared.finishOslog(status: status, json: jsonText, error: errorText)
+            }
+        }
+    }
+
+    private func finishOslog(status: Int32, json: String?, error: String?) {
+        busy = false
+        guard status == 0, let json, let data = json.data(using: .utf8),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [String] else {
+            lastMessage = error ?? "采集 os_log 失败"
+            log(lastMessage)
+            return
+        }
+        oslogText = list.isEmpty ? "未捕获到 os_log" : list.joined(separator: "\n")
+        lastMessage = "已采集 \(list.count) 条 os_log"
         log(lastMessage)
     }
 
